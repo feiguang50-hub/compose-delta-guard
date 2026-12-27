@@ -14,7 +14,7 @@ ACCESS = {
     "network_mode": "Check network isolation and which interfaces are reachable.",
     "devices": "Review which host devices are available to the container.",
     "read_only": "Check which paths the container needs to write.",
-    "volumes_from": "Verify inherited mounts and their read/write permissions.",
+    "volumes_from": "Check which service supplies the inherited mounts and with what access.",
     "tmpfs": "Check whether temporary storage hides files or replaces persistent storage.",
 }
 
@@ -121,9 +121,7 @@ def changes_to_storage(old, new, details, add):
                     )
                 continue
             code = "mount.replaced"
-            message = (
-                f"Same target: old {orig} replaced by new {describe(j, current, new, details)}."
-            )
+            message = f"Same target, different source. {orig} -> {describe(j, current, new, details)}."
         else:
             code = "mount.removed"
             message = f"Old mount {orig} no longer attached at that service and target."
@@ -132,14 +130,23 @@ def changes_to_storage(old, new, details, add):
         if persistent and source:
             count = used[identity]
             if count:
-                message += (
-                    f" Old source still referenced by {count} new mount(s). Verify the move."
-                )
+                noun = "mount" if count == 1 else "mounts"
+                message += f" Old source still referenced by {count} direct {noun}."
             else:
-                message += (
-                    " No new service references the old source. Check the backup and data path."
-                )
-        add(service, code, message, persistent)
+                message += " No new service mounts the old source directly."
+        item = add(service, code, message, persistent)
+        if details and code == "mount.replaced":
+            # Explicit opt-in only. Keep the structured diff out of shared reports.
+            item["storage"] = {
+                "target": target,
+                "before": {"type": kind, "source": source, "index": i},
+                "after": {
+                    "type": current["type"],
+                    "source": storage(new, current)[1],
+                    "index": j,
+                },
+                "remaining_mounts": used[identity] if persistent and source else None,
+            }
 
 
 def bindings(service):
@@ -148,12 +155,20 @@ def bindings(service):
 
 def changes_to_ports(service, left, right, add):
     a, b = bindings(left), bindings(right)
+    previous = {}
+    for key in a.keys() - b.keys():
+        previous.setdefault(key[:3], []).append(key[3])
     for k in sorted(a.keys() ^ b.keys()):
         target, protocol, published, scope, _ = k
         added = k in b
         code = "port.added" if added else "port.removed"
-        label = "Added" if added else "Removed"
-        message = f"{label} {scope} host port {published} to {target}/{protocol}."
+        action = "Added" if added else "Removed"
+        message = f"{action} {scope} binding, host {published} -> {target}/{protocol}."
+        was = previous.get(k[:3], [])
+        if added and len(was) == 1 and was[0] != scope:
+            message = f"Host {published} -> {target}/{protocol}, {was[0]} -> {scope}."
+            if was[0] == "loopback" and scope == "wildcard":
+                message += " This port may now be reachable beyond localhost."
         add(service, code, message, added and scope != "loopback")
 
     def options(port):
@@ -216,9 +231,10 @@ def compare(old, new, details=False):
                 level="attention" if warn else "change",
             )
         )
+        return findings[-1]
 
     if old.get("name") != new.get("name"):
-        add(None, "project.name", "Project name changed. Check project-scoped resources.", True)
+        add(None, "project.name", "Project renamed. Check the prefix on named volumes.", True)
     changes_to_storage(old, new, details, add)
     a, b = old["services"], new["services"]
     for service in sorted(a.keys() | b.keys()):
@@ -233,15 +249,18 @@ def compare(old, new, details=False):
             add(service, "service.added", "Service added or renamed.")
             continue
         if left.get("image") != right.get("image"):
-            add(service, "image.changed", "Image reference changed. Review upgrade notes.")
+            add(service, "image.changed", "Image reference changed.")
         x, y = left.get("environment", {}), right.get("environment", {})
         if x != y:
             count = sum(x[k] != y[k] for k in x.keys() & y.keys())
-            add(
-                service,
-                "environment.changed",
-                f"Environment: {len(y.keys() - x.keys())} added, {len(x.keys() - y.keys())} removed, {count} changed.",
+            added, removed = len(y.keys() - x.keys()), len(x.keys() - y.keys())
+            changes = ((added, "added"), (removed, "removed"), (count, "changed"))
+            totals = ", ".join(
+                f"{n} environment {'variable' if n == 1 else 'variables'} {label}"
+                for n, label in changes
+                if n
             )
+            add(service, "environment.changed", totals + ".")
     for key in sorted((old.keys() | new.keys()) - {"name", "services"}):
         if old.get(key) != new.get(key):
             label = key if key in {"volumes", "networks", "configs", "secrets"} else "other"

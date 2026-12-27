@@ -50,6 +50,67 @@ class Snapshots(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["status"], "unchanged")
 
+    def test_pipe_either_snapshot_as_json_or_yaml(self):
+        for before, after, data in [
+            ("-", self.b, self.a.read_bytes()),
+            (self.a, "-", self.b.read_bytes()),
+            (self.a, "-", b"{name: alpha, services: {web: {image: app}}}"),
+        ]:
+            with self.subTest(before=before, after=after):
+                p = subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "compose_delta_guard",
+                        str(before),
+                        str(after),
+                        "--fail-on",
+                        "change",
+                        "-f",
+                        "json",
+                    ],
+                    input=data,
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual((p.returncode, p.stderr), (0, b""))
+                self.assertEqual(json.loads(p.stdout)["findings"], [])
+        with self.assertRaises(SystemExit) as exc:
+            cli("-", "-")
+        self.assertEqual(exc.exception.code, 2)
+
+    def test_private_volume_diff_and_port_transition(self):
+        _, output, _ = cli("--demo", "--show-storage")
+        self.assertIn('at "/var/lib/library"', output)
+        self.assertIn('- volume [1]  "archive_catalog"', output)
+        self.assertIn('+ volume [2]  "archive-next_catalog"', output)
+        self.assertIn("loopback -> wildcard", output)
+        self.assertNotIn("demo-only", output)
+        report = json.loads(cli("--demo", "--show-storage", "-f", "json")[1])
+        delta = next(row["storage"] for row in report["findings"] if "storage" in row)
+        self.assertEqual(delta["remaining_mounts"], 0)
+        self.assertEqual(delta["target"], "/var/lib/library")
+        for fmt in ("text", "markdown", "json"):
+            _, public, _ = cli("--demo", "-f", fmt)
+            for private in ("archive_catalog", "archive-next_catalog", "/var/lib/library"):
+                self.assertNotIn(private, public)
+
+    def test_markdown_example_is_the_current_shareable_report(self):
+        expected = (EXAMPLES / "report.md").read_text(encoding="utf-8")
+        self.assertEqual(cli("--demo", "-f", "markdown")[1], expected)
+
+    def test_control_characters_in_private_diff_stay_escaped(self):
+        new = stack()
+        new["volumes"]["db"]["name"] = "new\nfake\x1b[31m"
+        old = stack()
+        self.a.write_text(json.dumps(old), encoding="utf8")
+        self.b.write_text(json.dumps(new), encoding="utf8")
+        out = cli(self.a, self.b, "--show-storage")[1]
+        self.assertNotIn("\x1b", out)
+        self.assertNotIn("\nfake", out)
+        self.assertIn(r"new\nfake\u001b[31m", out)
+
     def test_empty_json_ipam_matches_omitted_yaml_ipam(self):
         self.a.write_text(
             "services: {app: {image: app}}\nnetworks: {default: {name: nas_default}}",

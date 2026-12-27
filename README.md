@@ -1,47 +1,45 @@
 # ComposeDeltaGuard
 
-[简体中文](README.zh-CN.md) · [Example report](examples/report.md) · [MIT](LICENSE)
+A directory rename can leave an app looking at an empty volume. Both versions still say `catalog:/var/lib/library`. Here’s what Docker Compose resolved in the [example](examples/).
 
-**Will the upgraded container still open the same data?** Compare two rendered Docker Compose configurations before deploying to a home server or NAS. The CLI runs offline and needs no Docker socket.
+```diff
+  mount.replaced
+    at "/var/lib/library"
+-   volume [1]  "archive_catalog"
++   volume [2]  "archive-next_catalog"
+    Direct mounts of the old source after this change: 0
+```
 
-Imagine moving a stack from `archive` to `archive-next`. Both files still mount `catalog` at `/var/lib/library`. The default volume name can change with the project. The upgraded service may open an empty library while your original data stays on the old volume.
+That’s a different volume on the same path. The old data may still be there. Check the project name and the backup before starting the new stack.
 
-## Try it without Docker
+[简体中文](README.zh-CN.md) · [Redacted report](examples/report.md)
 
-With Python 3.10+ and pipx, run these commands from any directory. The example ships in the package.
+## Reproduce the diff
+
+Use Python 3.10+ and pipx. The demo reads the bundled snapshots without contacting Docker.
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.1.1/compose_delta_guard-0.1.1-py3-none-any.whl
-compose-delta-guard --demo
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.0/compose_delta_guard-0.2.0-py3-none-any.whl
+compose-delta-guard --demo --show-storage
 ```
 
-To install from a local checkout, run `pipx install .` in its root directory. In a virtual environment you can replace `pipx install` with `python -m pip install`.
+Look for port 8090 too. It switched from loopback to a wildcard binding. Actual reachability depends on the host and network.
 
-The [before](examples/before.yaml) and [after](examples/after.json) snapshots use fictitious data. The first three findings explain what to check before starting the upgraded service.
+## Check a real upgrade
 
-```text
-7 changes / 3 need attention
-
-- CHECK (project) / project.name - Project name changed. Check project-scoped resources.
-- CHECK library / mount.replaced - Same target: old volume [1] replaced by new volume [2]. No new service references the old source. Check the backup and data path.
-- CHECK library / port.added - Added wildcard host port 8090 to 8080/tcp.
-```
-
-The full report also shows the old loopback binding was removed. A wildcard binding may make the service reachable beyond localhost. Actual reachability depends on the host and network.
-
-## Review your stack
-
-1. Create a private directory outside the repository. Replace `/private` below with that directory. Render only trusted Compose files. **Snapshots can contain passwords, tokens and private paths.** Keep them out of Git, logs and uploaded artifacts.
-2. In the current stack directory, run the first command **before editing**. In the proposed stack's directory, run the second command. Use the same `-f`, `-p`, `--profile` and `--env-file` choices you will use for each deployment. Do not force matching project names if the deployment directory will actually change the name.
-3. Compare locally. Use `--show-storage` privately to identify the old volume or bind path. If a source changed unexpectedly, check your project name, path resolution and backups before proceeding.
+Start in the old stack directory. Replace `/private` with a private folder outside the repository. **Rendered files can contain credentials.**
 
 ```sh
 docker compose config --format json --output /private/before.json
-docker compose config --format json --output /private/after.json
-compose-delta-guard /private/before.json /private/after.json --show-storage
 ```
 
-Docker documents [config rendering](https://docs.docker.com/reference/cli/docker/compose/config/), [project names](https://docs.docker.com/compose/how-tos/project-name/) and [volume names](https://docs.docker.com/reference/compose-file/volumes/).
+In the new stack directory, pipe the proposed configuration straight into the comparison.
+
+```sh
+docker compose config --format json | compose-delta-guard /private/before.json - --show-storage
+```
+
+Use the same flags you deploy with, including `-f`, `-p`, `--profile` and `--env-file`. Let any change to the [project name](https://docs.docker.com/compose/how-tos/project-name/) show up. You can pass two files or replace either one with `-` for standard input.
 
 ## What gets reported
 
@@ -53,7 +51,7 @@ Docker documents [config rendering](https://docs.docker.com/reference/cli/docker
 
 `CHECK` covers project renames, service removals, replaced or removed volume and bind mounts, mount option changes, new non-loopback bindings, port option changes and selected access settings. **New services are also checked** for published ports and settings such as `privileged`, `user`, `network_mode`, and `cap_add`. Other differences appear as `INFO`.
 
-Two storage warnings are easy to miss in a text diff:
+Watch for two less obvious storage changes.
 
 - `mount.shadowed` warns when a new mount may hide files under a previous volume or bind mount. For example, adding a tmpfs at `/files/album` can hide the album on `/files`. Use `--show-storage` locally to inspect the two paths.
 - `service.volumes_from` flags changed [inherited mounts](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from). Check the source service or container and read/write permissions. The tool does not expand inherited mounts or count them as direct references.
@@ -73,7 +71,7 @@ The second example exits with **1** by design. JSON contains `status` (`unchange
 | 1 | `--fail-on attention` found a CHECK or `--fail-on change` found any difference. |
 | 2 | Invalid arguments or unreadable, unsupported or malformed snapshot. |
 
-Reports retain service names, port numbers, protocol, binding scope and mount positions. Review those before sharing. By default, reports omit literal IPs, project names, mount paths, volume names, image references, environment keys and values, command lines and label contents. `--show-storage` reveals mount sources and targets in text or JSON only.
+Reports retain service names, port numbers, protocol, binding scope and mount positions. Review those before sharing. By default, reports omit literal IPs, project names, mount paths, volume names, image references, environment keys and values, command lines and label contents. `--show-storage` reveals mount sources and targets in text or JSON only. In private JSON, `mount.replaced` adds `storage` with the target, old and new sources and the remaining direct mount count.
 
 ## Limits and development
 

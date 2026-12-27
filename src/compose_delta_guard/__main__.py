@@ -3,10 +3,69 @@
 import argparse
 import json
 import sys
+from itertools import groupby
 from pathlib import Path
+from textwrap import wrap
 
 from .diff import compare
 from .model import SnapshotError, read
+
+
+def _storage_lines(change):
+    # Use quoted paths so control characters cannot affect the terminal.
+    lines = ["    at " + json.dumps(change["target"])]
+    for sign, side in (("-", "before"), ("+", "after")):
+        mount = change[side]
+        source = mount["source"]
+        name = json.dumps(source) if source is not None else "(no source)"
+        lines.append(f"    {sign} {mount['type']} [{mount['index']}]  {name}")
+    count = change["remaining_mounts"]
+    if count is not None:
+        lines.append(f"    Direct mounts of the old source after this change: {count}")
+    return lines
+
+
+def _markdown(findings, summary):
+    lines = ["## Compose review", "", summary]
+    for level, label in (("attention", "Review before deploying"), ("change", "Other changes")):
+        rows = [item for item in findings if item["level"] == level]
+        if not rows:
+            continue
+        lines.extend(["", f"### {label}", "", "| Scope | Change | Details |", "|---|---|---|"])
+        for item in rows:
+            service = item["service"]
+            scope = f"`{service}`" if service else "Project"
+            lines.append(f"| {scope} | `{item['code']}` | {item['message']} |")
+    return lines
+
+
+def _terminal(findings, summary, details):
+    lines = [summary]
+    if details:
+        lines.append("Private output includes storage names and paths.")
+    for level, label in (("attention", "CHECK"), ("change", "INFO")):
+        rows = [item for item in findings if item["level"] == level]
+        # The comparison already sorts each level by service. Show project
+        # metadata after the specific services affected by the change.
+        rows.sort(key=lambda item: item["service"] is None)
+        for service, group in groupby(rows, key=lambda row: row["service"]):
+            lines.extend(["", f"{label}  {service or '(project)'}"])
+            for item in group:
+                if details and "storage" in item:
+                    lines.append("  " + item["code"])
+                    lines.extend(_storage_lines(item["storage"]))
+                else:
+                    lines.extend(
+                        wrap(
+                            item["message"],
+                            width=88,
+                            initial_indent="  " + item["code"] + "  ",
+                            subsequent_indent="    ",
+                            break_long_words=False,
+                            break_on_hyphens=False,
+                        )
+                    )
+    return lines
 
 
 def render(findings, fmt, details):
@@ -17,33 +76,18 @@ def render(findings, fmt, details):
             dict(status=status, attention=count, storage_details=details, findings=findings),
             indent=2,
         )
-    md = fmt == "markdown"
-    title = "ComposeDeltaGuard"
-    lines = [
-        ("# " if md else "") + title,
-        "",
-        f"{len(findings)} {'change' if len(findings) == 1 else 'changes'} / "
-        f"{count} {'needs' if count == 1 else 'need'} attention",
-        "",
-    ]
-    if details:
-        lines.extend(["Private report: includes storage names and paths.", ""])
-    for item in findings:
-        label = item["service"] or "(project)"
-        if md:
-            label = f"`{label}`"
-        prefix = "CHECK" if item["level"] == "attention" else "INFO"
-        lines.append(f"- {prefix} {label} / {item['code']} - {item['message']}")
     if not findings:
-        lines.append("No differences found in the compared model.")
+        return "No differences in the rendered configuration."
+    total = len(findings)
+    summary = f"{total} {'change' if total == 1 else 'changes'}, {count} to review"
+    if fmt == "markdown":
+        lines = _markdown(findings, summary)
+    else:
+        lines = _terminal(findings, summary, details)
     if any(item["code"].startswith("mount.") for item in findings):
-        lines.extend(
-            [
-                "",
-                "Mount numbers are 1-based within each service's old or new list.",
-                "Snapshots only. A missing reference does not mean data was deleted.",
-            ]
-        )
+        lines.extend(["", "Mount numbers start at 1 in each service's volumes list."])
+        if not details and fmt == "text":
+            lines.append("Run with --show-storage locally to see volume names and paths.")
     return "\n".join(lines)
 
 
@@ -63,8 +107,8 @@ In a private directory, save each snapshot with the matching Compose settings:
 Keep snapshots private. They can contain passwords and tokens.
 Exit codes: 0 completed, 1 selected threshold met, 2 invalid input or usage.""",
     )
-    parser.add_argument("before", nargs="?", help="Current rendered YAML or JSON snapshot.")
-    parser.add_argument("after", nargs="?", help="Proposed rendered YAML or JSON snapshot.")
+    parser.add_argument("before", nargs="?", help="Current rendered snapshot or - for stdin.")
+    parser.add_argument("after", nargs="?", help="Proposed rendered snapshot or - for stdin.")
     parser.add_argument(
         "--demo", action="store_true", help="Compare the bundled example files."
     )
@@ -97,6 +141,8 @@ Exit codes: 0 completed, 1 selected threshold met, 2 invalid input or usage.""",
         args.before, args.after = examples / "before.yaml", examples / "after.json"
     elif not args.before or not args.after:
         parser.error("Supply both snapshots, or try --demo to see an example.")
+    elif args.before == args.after == "-":
+        parser.error("Only one snapshot can come from stdin.")
     if args.show_storage and args.format == "markdown":
         parser.error("Markdown reports always hide storage details.")
     try:

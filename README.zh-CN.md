@@ -1,45 +1,47 @@
 # ComposeDeltaGuard
 
-[English](README.md) · [示例报告](examples/report.md) · [MIT 许可证](LICENSE)
+把相册服务从 `archive` 目录搬到 `archive-next`，启动后照片全没了。两份配置明明都写着 `catalog:/var/lib/library`，为什么？
 
-**升级后，容器读到的还是原来的数据吗？** 在 NAS 或家庭服务器上部署前，先比较两份 Docker Compose 渲染结果。工具离线运行，无需连接 Docker。
+下面是[示例配置](examples/)里 Docker Compose 实际解析出的卷名。
 
-例如，你把项目目录从 `archive` 改成 `archive-next`，容器仍然把 `catalog` 挂在 `/var/lib/library`。默认卷名却可能从 `archive_catalog` 变成 `archive-next_catalog`。打开新版相册时一片空白，旧数据可能还留在原来的卷里。
-
-## 用示例试一次
-
-使用 Python 3.10 或更新版本和 pipx，在任意目录执行下面两条命令即可运行内置示例，无需下载源码或安装 Docker。
-
-```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.1.1/compose_delta_guard-0.1.1-py3-none-any.whl
-compose-delta-guard --demo
+```diff
+  mount.replaced
+    at "/var/lib/library"
+-   volume [1]  "archive_catalog"
++   volume [2]  "archive-next_catalog"
+    Direct mounts of the old source after this change: 0
 ```
 
-如果已下载源码，也可以在仓库根目录执行 `pipx install .`。没有 pipx 时，可在虚拟环境里把 `pipx install` 换成 `python -m pip install`。
+容器里的路径没变，挂进去的卷换了。先核对项目名和备份，原始数据可能还在旧卷里。
 
-[旧配置](examples/before.yaml)和[新配置](examples/after.json)使用模拟数据。工具报告 7 处变化，建议优先看 3 项。
+[English](README.md) · [查看隐藏路径后的报告](examples/report.md)
 
-| 报告中的标记 | 应该检查什么 |
-| --- | --- |
-| `project.name` | 项目名变了，检查是否因移动目录而意外更名。 |
-| `mount.replaced` | 相同容器路径换了卷。新版所有服务都没有再引用原来的卷，请核对数据位置和备份。 |
-| `port.added` | 8090 端口新增通配监听。结合 `port.removed` 可看到旧版只监听本机。实际能否从外部访问还取决于主机和网络。 |
+## 自己试一次
 
-使用 `--show-storage` 可在本机查看具体存储名称和路径。报告中的 `[1]`、`[2]` 是该服务在旧版或新版挂载列表中的序号，从 1 开始。
+使用 Python 3.10 或更高版本和 pipx。演示直接读取安装包里的两份配置，无需安装 Docker。
 
-## 检查自己的服务
+```sh
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.0/compose_delta_guard-0.2.0-py3-none-any.whl
+compose-delta-guard --demo --show-storage
+```
 
-1. 在仓库外准备一个仅自己可读的目录，替换命令中的 `/private`。**快照可能含密码、令牌和私人路径。** 请勿提交、公开或作为 CI 附件上传。仅渲染可信的 Compose 文件。
-2. 改配置之前，在旧项目目录执行第一行。准备好新版配置后，在实际计划部署的目录执行第二行。两次都按对应部署方式使用 `-f`、`-p`、`--profile`、`--env-file` 等参数。若移动目录会改变项目名，请保留这一差异。
-3. 用第三行做本机对比。若发现挂载来源意外变化，先核对项目名、路径和备份，再决定是否升级。
+再看一眼 8090 端口。旧配置只允许本机访问，新配置改成了通配地址。外部能否连入还取决于主机和网络设置。
+
+## 升级自己的服务
+
+先在旧项目目录执行第一条命令。把 `/private` 换成仓库外的私有目录，**渲染结果可能包含密码和令牌**。
 
 ```sh
 docker compose config --format json --output /private/before.json
-docker compose config --format json --output /private/after.json
-compose-delta-guard /private/before.json /private/after.json --show-storage
 ```
 
-Docker 官方文档介绍了[配置渲染](https://docs.docker.com/reference/cli/docker/compose/config/)、[项目命名](https://docs.docker.com/compose/how-tos/project-name/)和[卷名规则](https://docs.docker.com/reference/compose-file/volumes/)。
+切到新项目目录，把新配置直接传给对比工具，省去第二个临时文件。
+
+```sh
+docker compose config --format json | compose-delta-guard /private/before.json - --show-storage
+```
+
+两次渲染都要带上实际部署时使用的 `-f`、`-p`、`--profile` 和 `--env-file` 参数。如果目录变化会影响项目名，就保留这项差异。也可以直接传两个文件名，或把其中一个替换为代表标准输入的 `-`。
 
 ## 检查范围
 

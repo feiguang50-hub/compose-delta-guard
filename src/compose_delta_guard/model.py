@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
@@ -179,8 +180,11 @@ def validate(doc):
 def read(path):
     try:
         limit = 8 * 1024 * 1024
-        with Path(path).open("rb") as stream:
-            raw = stream.read(limit + 1)
+        if path == "-":
+            raw = sys.stdin.buffer.read(limit + 1)
+        else:
+            with Path(path).open("rb") as stream:
+                raw = stream.read(limit + 1)
         if len(raw) > limit:
             raise SnapshotError("Snapshot exceeds 8 MiB.")
         text = raw.decode("utf-8-sig")
@@ -200,6 +204,4 @@ def read(path):
     except SnapshotError:
         raise
     except (yaml.YAMLError, RecursionError, ValueError, OSError):
-        raise SnapshotError(
-            "Expected UTF-8 JSON in .json files, or UTF-8 YAML otherwise."
-        ) from None
+        raise SnapshotError("Expected a UTF-8 snapshot from docker compose config.") from None
