@@ -164,6 +164,11 @@ def validate(doc):
             kind = scalar(mount.get("type"))
             if kind not in {"volume", "bind", "tmpfs", "image", "npipe", "cluster"}:
                 raise SnapshotError("Unsupported mount kind.")
+            if "read_only" in mount:
+                flag = str(mount["read_only"]).lower()
+                if flag not in {"true", "false"}:
+                    raise SnapshotError("A mount's read_only flag must be true or false.")
+                mount["read_only"] = flag
             if "source" in mount or kind == "bind":
                 scalar(mount.get("source"))
             if kind == "volume" and "source" in mount:

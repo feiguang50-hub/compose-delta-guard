@@ -19,7 +19,7 @@ That’s a different volume on the same path. The old data may still be there. C
 Use Python 3.10+ and pipx. The demo reads the bundled snapshots without contacting Docker.
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.0/compose_delta_guard-0.2.0-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.1/compose_delta_guard-0.2.1-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
@@ -51,7 +51,7 @@ Use the same flags you deploy with, including `-f`, `-p`, `--profile` and `--env
 
 `CHECK` covers project renames, service removals, replaced or removed volume and bind mounts, mount option changes, new non-loopback bindings, port option changes and selected access settings. **New services are also checked** for published ports and settings such as `privileged`, `user`, `network_mode`, and `cap_add`. Other differences appear as `INFO`.
 
-Watch for two less obvious storage changes.
+A line like `Mount access: read-only -> read-write` means the configured mount no longer requests read-only access. Look for it even when the source changed too. Host permissions still apply.
 
 - `mount.shadowed` warns when a new mount may hide files under a previous volume or bind mount. For example, adding a tmpfs at `/files/album` can hide the album on `/files`. Use `--show-storage` locally to inspect the two paths.
 - `service.volumes_from` flags changed [inherited mounts](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from). Check the source service or container and read/write permissions. The tool does not expand inherited mounts or count them as direct references.

@@ -21,7 +21,7 @@
 使用 Python 3.10 或更高版本和 pipx。演示直接读取安装包里的两份配置，无需安装 Docker。
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.0/compose_delta_guard-0.2.0-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.1/compose_delta_guard-0.2.1-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
@@ -48,6 +48,8 @@ docker compose config --format json | compose-delta-guard /private/before.json -
 - **存储**按服务和容器内路径匹配，挂载换序无需告警。优先使用显式卷名，外部卷沿用原名，默认卷结合项目名解析。检查绑定路径、只读选项、驱动配置等，同时统计新配置中其他挂载是否还引用旧来源。
 - **端口**比较主机 IP、发布端口、容器端口、协议和发布选项。地址只显示回环、通配或指定 IP 等类别。
 - **服务配置**提示镜像引用变化，统计环境变量增删改的数量，并提示服务设置和顶层定义变化。未识别的字段以 `other` 表示。
+
+出现 `Mount access: read-only -> read-write`，表示挂载配置放开了只读限制。即使同时更换了卷，也会保留这条提示。实际能否写入还要看主机权限。
 
 `CHECK` 表示建议优先核对，包括项目改名、移除服务、替换或移除卷与绑定挂载、挂载选项变化、新增非回环监听、端口设置变化以及权限变更。**新增服务也会检查**端口和 `privileged`、`user`、`network_mode`、`cap_add` 等设置。其他差异显示为 `INFO`。
 

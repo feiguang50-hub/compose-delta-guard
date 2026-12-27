@@ -83,6 +83,17 @@ def parent_storage(old_paths, service, target):
     return None
 
 
+def access_change(previous, current):
+    # Only describe the configured flag. Filesystem permissions may still deny writes.
+    if any(m["type"] not in {"bind", "volume"} for m in (previous, current)):
+        return None
+    before, after = (
+        "read-only" if m.get("read_only") == "true" else "read-write"
+        for m in (previous, current)
+    )
+    return None if before == after else f"{before} -> {after}"
+
+
 def changes_to_storage(old, new, details, add):
     a, b = mounts(old), mounts(new)
     old_paths = {(name, container_path(target)): value for (name, target), value in a.items()}
@@ -111,17 +122,29 @@ def changes_to_storage(old, new, details, add):
         identity = storage(old, previous)
         if key in b:
             j, current = b[key]
+            access = access_change(previous, current)
             if identity == storage(new, current):
-                if mount_settings(old, previous) != mount_settings(new, current):
+                before, after = mount_settings(old, previous), mount_settings(new, current)
+                changes = []
+                if access:
+                    changes.append(f"Mount access: {access}.")
+                    del before["read_only"], after["read_only"]
+                if before != after:
+                    changes.append(
+                        "Options or volume definition changed. Check driver settings."
+                    )
+                if changes:
                     add(
                         service,
                         "mount.settings",
-                        f"Old mount {orig}: options or definition changed. Verify access and driver settings.",
+                        " ".join(changes) + f" Old mount {orig}.",
                         True,
                     )
                 continue
             code = "mount.replaced"
             message = f"Same target, different source. {orig} -> {describe(j, current, new, details)}."
+            if access:
+                message = f"Mount access: {access}. " + message
         else:
             code = "mount.removed"
             message = f"Old mount {orig} no longer attached at that service and target."
@@ -147,6 +170,8 @@ def changes_to_storage(old, new, details, add):
                 },
                 "remaining_mounts": used[identity] if persistent and source else None,
             }
+            if access:
+                item["storage"]["access"] = access
 
 
 def bindings(service):

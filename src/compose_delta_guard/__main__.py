@@ -7,6 +7,7 @@ from itertools import groupby
 from pathlib import Path
 from textwrap import wrap
 
+from . import __version__
 from .diff import compare
 from .model import SnapshotError, read
 
@@ -18,7 +19,9 @@ def _storage_lines(change):
         mount = change[side]
         source = mount["source"]
         name = json.dumps(source) if source is not None else "(no source)"
-        lines.append(f"    {sign} {mount['type']} [{mount['index']}]  {name}")
+        lines.append(f"{sign}   {mount['type']} [{mount['index']}]  {name}")
+    if "access" in change:
+        lines.append(f"    Mount access: {change['access']}")
     count = change["remaining_mounts"]
     if count is not None:
         lines.append(f"    Direct mounts of the old source after this change: {count}")
@@ -107,6 +110,7 @@ In a private directory, save each snapshot with the matching Compose settings:
 Keep snapshots private. They can contain passwords and tokens.
 Exit codes: 0 completed, 1 selected threshold met, 2 invalid input or usage.""",
     )
+    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
     parser.add_argument("before", nargs="?", help="Current rendered snapshot or - for stdin.")
     parser.add_argument("after", nargs="?", help="Proposed rendered snapshot or - for stdin.")
     parser.add_argument(

@@ -83,8 +83,8 @@ class Snapshots(unittest.TestCase):
     def test_private_volume_diff_and_port_transition(self):
         _, output, _ = cli("--demo", "--show-storage")
         self.assertIn('at "/var/lib/library"', output)
-        self.assertIn('- volume [1]  "archive_catalog"', output)
-        self.assertIn('+ volume [2]  "archive-next_catalog"', output)
+        self.assertIn('-   volume [1]  "archive_catalog"', output)
+        self.assertIn('+   volume [2]  "archive-next_catalog"', output)
         self.assertIn("loopback -> wildcard", output)
         self.assertNotIn("demo-only", output)
         report = json.loads(cli("--demo", "--show-storage", "-f", "json")[1])
@@ -95,6 +95,51 @@ class Snapshots(unittest.TestCase):
             _, public, _ = cli("--demo", "-f", fmt)
             for private in ("archive_catalog", "archive-next_catalog", "/var/lib/library"):
                 self.assertNotIn(private, public)
+
+    def test_demo_matches_the_diff_in_both_readmes(self):
+        output = cli("--demo", "--show-storage")[1]
+        for name in ("README.md", "README.zh-CN.md"):
+            doc = (EXAMPLES.parent / name).read_text("utf-8")
+            snippet = doc.split("```diff\n")[1].split("```")[0]
+            self.assertIn(snippet, output)
+
+    def test_version_works_without_snapshots(self):
+        with self.assertRaises(SystemExit) as exit_call:
+            with redirect_stdout(io.StringIO()) as output:
+                main(["--version"])
+        self.assertEqual(exit_call.exception.code, 0)
+        self.assertRegex(output.getvalue(), r"^compose-delta-guard \d+\.\d+\.\d+\n$")
+
+    def test_access_change_is_visible_with_and_without_source_change(self):
+        old = stack()
+        old["services"]["web"]["volumes"][0]["read_only"] = True
+        self.a.write_text(json.dumps(old), encoding="utf8")
+        for replacement in (False, True):
+            new = stack()
+            if replacement:
+                new["volumes"]["db"]["name"] = SECRET
+            self.b.write_text(json.dumps(new), encoding="utf8")
+            for fmt in ("text", "markdown", "json"):
+                code, public, err = cli(self.a, self.b, "--fail-on", "attention", "-f", fmt)
+                self.assertEqual((code, err), (1, ""))
+                self.assertIn("read-only -> read-write", public)
+                self.assertNotIn(SECRET, public)
+                self.assertNotIn("/data", public)
+            for fmt in ("text", "json"):
+                private = cli(self.a, self.b, "--show-storage", "-f", fmt)[1]
+                self.assertIn("read-only -> read-write", private)
+                self.assertIn("/data", private)
+                if replacement:
+                    self.assertIn(SECRET, private)
+
+    def test_unrecognized_mount_access_is_not_guessed(self):
+        doc = stack()
+        doc["services"]["web"]["volumes"][0]["read_only"] = SECRET
+        self.b.write_text(json.dumps(doc), encoding="utf8")
+        code, out, err = cli(self.a, self.b)
+        self.assertEqual(code, 2)
+        self.assertNotIn(SECRET, err + out)
+        self.assertIn("read_only", err)
 
     def test_markdown_example_is_the_current_shareable_report(self):
         expected = (EXAMPLES / "report.md").read_text(encoding="utf-8")
@@ -308,6 +353,15 @@ class Identity(unittest.TestCase):
         self.web["volumes"] = []
         self.assertEqual(self.codes(), ["mount.removed"])
         self.assertIn("No new service", str(compare(self.a, self.b)))
+
+    def test_mount_change_reports_access_and_other_settings(self):
+        self.web["volumes"][0]["read_only"] = "true"
+        self.b["volumes"]["db"]["driver_opts"] = {"device": SECRET}
+        self.assertIn("mount.settings", self.codes())
+        result = str(compare(self.a, self.b, True))
+        self.assertIn("read-write -> read-only", result)
+        self.assertIn("driver settings", result)
+        self.assertNotIn(SECRET, result)
 
     def test_bind_root_changed(self):
         for doc, root in [(self.a, "/photos"), (self.b, "/moved")]:
