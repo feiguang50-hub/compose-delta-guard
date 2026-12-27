@@ -8,12 +8,14 @@
 
 ## 用示例试一次
 
-需要 Python 3.10 或更新版本。在仓库根目录执行以下命令。没有 pipx 时，可在虚拟环境里用 `python -m pip install .` 安装。
+使用 Python 3.10 或更新版本和 pipx，在任意目录执行下面两条命令即可运行内置示例，无需下载源码或安装 Docker。
 
 ```sh
-pipx install .
-compose-delta-guard examples/before.yaml examples/after.json
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.1.1/compose_delta_guard-0.1.1-py3-none-any.whl
+compose-delta-guard --demo
 ```
+
+如果已下载源码，也可以在仓库根目录执行 `pipx install .`。没有 pipx 时，可在虚拟环境里把 `pipx install` 换成 `python -m pip install`。
 
 [旧配置](examples/before.yaml)和[新配置](examples/after.json)使用模拟数据。工具报告 7 处变化，建议优先看 3 项。
 
@@ -45,13 +47,18 @@ Docker 官方文档介绍了[配置渲染](https://docs.docker.com/reference/cli
 - **端口**比较主机 IP、发布端口、容器端口、协议和发布选项。地址只显示回环、通配或指定 IP 等类别。
 - **服务配置**提示镜像引用变化，统计环境变量增删改的数量，并提示服务设置和顶层定义变化。未识别的字段以 `other` 表示。
 
-`CHECK` 表示建议优先核对，包括项目改名、移除服务、替换或移除卷与绑定挂载、挂载选项变化、新增非回环监听、端口设置变化，以及 `privileged`、`user` 等权限相关设置变化。其他差异显示为 `INFO`，也请结合部署需求判断。
+`CHECK` 表示建议优先核对，包括项目改名、移除服务、替换或移除卷与绑定挂载、挂载选项变化、新增非回环监听、端口设置变化以及权限变更。**新增服务也会检查**端口和 `privileged`、`user`、`network_mode`、`cap_add` 等设置。其他差异显示为 `INFO`。
+
+两类容易忽略的存储变化也会提示核对。
+
+- `mount.shadowed` 表示新挂载可能遮住旧卷或绑定目录里的文件。例如，在原有 `/files` 下新增一个 `/files/album` 临时盘后，原有照片可能不可见。可以在本机用 `--show-storage` 查看两处路径。
+- `service.volumes_from` 表示[继承挂载](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from)有变化，请检查来源服务或容器以及读写权限。工具不会展开继承挂载，统计来源引用次数时只计算直接挂载。
 
 ## 分享报告与接入 CI
 
 ```sh
-compose-delta-guard examples/before.yaml examples/after.json -f markdown > report.md
-compose-delta-guard examples/before.yaml examples/after.json -f json --fail-on attention
+compose-delta-guard --demo -f markdown > report.md
+compose-delta-guard --demo -f json --fail-on attention
 ```
 
 第二个示例按预期返回 **1**。JSON 包含 `status`（`unchanged`、`changed` 或 `attention`）、`attention` 数量、`storage_details` 和 `findings`。每条记录含 `service`（项目级变动为 null）、`code`、`level`、`message`。
@@ -66,7 +73,7 @@ compose-delta-guard examples/before.yaml examples/after.json -f json --fail-on a
 
 ## 使用边界与开发
 
-每个文件须为一份已渲染的 UTF-8 YAML 或 JSON 文档，大小不超过 8 MiB。端口和挂载需采用展开格式，环境变量需采用映射形式。不支持重复键或 YAML 别名。请先用 Compose 验证配置。
+每个文件须为一份已渲染的 UTF-8 YAML 或 JSON 文档，大小不超过 8 MiB。`.json` 文件按严格 JSON 格式读取。端口和挂载需采用展开格式，环境变量需采用映射形式。不支持重复键或 YAML 别名。请先用 Compose 验证配置。
 
 缺少引用不能证明数据已删除。工具按字面路径比较绑定挂载，无法追踪匿名卷的真实身份。Compose 版本、默认值和启用的配置组都可能影响结果。工具不会检查运行中的容器、文件内容、符号链接、同名镜像标签背后的更新或备份，也不会部署、迁移或改动服务。
 

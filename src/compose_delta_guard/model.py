@@ -1,6 +1,7 @@
 """Read Compose's rendered model, not raw Compose source or .env files."""
 
 import ipaddress
+import json
 import re
 from pathlib import Path
 
@@ -9,6 +10,34 @@ import yaml
 
 class SnapshotError(ValueError):
     pass
+
+
+def unique_mapping(pairs):
+    result = {}
+    for key, value in pairs:
+        if not isinstance(key, str) or key in result or key == "<<":
+            raise SnapshotError("Duplicate, merged or non-string mapping key.")
+        result[key] = value
+    return result
+
+
+def invalid_number(_):
+    raise SnapshotError("Invalid JSON number.")
+
+
+def json_scalars(value):
+    # Match BaseLoader's string scalars while keeping JSON null distinct.
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")  # Reject lone UTF-16 surrogates, even in keys.
+            value[key] = json_scalars(item)
+    elif isinstance(value, list):
+        return [json_scalars(item) for item in value]
+    elif isinstance(value, bool):
+        return "true" if value else "false"
+    elif isinstance(value, str):
+        value.encode("utf-8")
+    return value
 
 
 class Loader(yaml.BaseLoader):
@@ -22,16 +51,17 @@ class Loader(yaml.BaseLoader):
         # A missing variable and the literal string "null" have distinct meanings.
         if node.style is None and node.value in {"", "~", "null", "Null", "NULL"}:
             return None
-        return super().construct_scalar(node)
+        value = super().construct_scalar(node)
+        if re.search(r"[\ud800-\udfff]", value):
+            # JSON escape pairs are also legal in a quoted YAML scalar.
+            return value.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+        return value
 
     def construct_mapping(self, node, deep=False):
-        result = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep)
-            if not isinstance(key, str) or key in result or key == "<<":
-                raise SnapshotError("Duplicate, merged or non-string mapping key.")
-            result[key] = self.construct_object(value_node, deep)
-        return result
+        return unique_mapping(
+            (self.construct_object(k, deep), self.construct_object(v, deep))
+            for k, v in node.value
+        )
 
 
 def mapping(obj):
@@ -101,6 +131,10 @@ def validate(doc):
         raise SnapshotError("Expected at least one rendered service.")
     if "name" in doc:
         scalar(doc["name"])
+    # Compose renders empty IPAM options in JSON but omits them in YAML.
+    for network in mapping(doc.get("networks", {})).values():
+        if network is not None and mapping(network).get("ipam") == {}:
+            del network["ipam"]
     for key, val in mapping(doc.get("volumes", {})).items():
         scalar(key)
         if val is None:
@@ -114,6 +148,12 @@ def validate(doc):
         if "image" in service:
             scalar(service["image"])
         mapping(service.get("environment", {}))
+        for key in ("cap_add", "cap_drop", "volumes_from"):
+            if key in service:
+                if not isinstance(service[key], list):
+                    raise SnapshotError(f"Expected a list for {key}.")
+                for entry in service[key]:
+                    scalar(entry)
         targets = set()
         for mount in items(service, "volumes"):
             target = scalar(mount.get("target"))
@@ -143,8 +183,23 @@ def read(path):
             raw = stream.read(limit + 1)
         if len(raw) > limit:
             raise SnapshotError("Snapshot exceeds 8 MiB.")
-        return validate(mapping(yaml.load(raw.decode("utf-8-sig"), Loader=Loader)))
-    except (yaml.YAMLError, RecursionError, UnicodeError, OSError):
+        text = raw.decode("utf-8-sig")
+        if Path(path).suffix.lower() == ".json":
+            doc = json_scalars(
+                json.loads(
+                    text,
+                    parse_int=str,
+                    parse_float=str,
+                    parse_constant=invalid_number,
+                    object_pairs_hook=unique_mapping,
+                )
+            )
+        else:
+            doc = yaml.load(text, Loader=Loader)
+        return validate(mapping(doc))
+    except SnapshotError:
+        raise
+    except (yaml.YAMLError, RecursionError, ValueError, OSError):
         raise SnapshotError(
-            "Cannot read a unique, valid UTF-8 YAML or JSON document."
+            "Expected UTF-8 JSON in .json files, or UTF-8 YAML otherwise."
         ) from None

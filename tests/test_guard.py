@@ -50,6 +50,80 @@ class Snapshots(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["status"], "unchanged")
 
+    def test_empty_json_ipam_matches_omitted_yaml_ipam(self):
+        self.a.write_text(
+            "services: {app: {image: app}}\nnetworks: {default: {name: nas_default}}",
+            encoding="utf8",
+        )
+        net = {"name": "nas_default", "ipam": {}}
+        doc = {"services": {"app": {"image": "app"}}, "networks": {"default": net}}
+        self.b.write_text(json.dumps(doc), encoding="utf8")
+        self.assertEqual(cli(self.a, self.b, "--fail-on", "change")[0], 0)
+        net["ipam"] = {"driver": "custom"}
+        self.b.write_text(json.dumps(doc), encoding="utf8")
+        self.assertIn("project.networks", cli(self.a, self.b)[1])
+
+    def test_demo_is_the_same_public_example_and_rejects_paths(self):
+        args = ("-f", "json", "--fail-on", "attention")
+        expected = cli(EXAMPLES / "before.yaml", EXAMPLES / "after.json", *args)
+        self.assertEqual(cli("--demo", *args), expected)
+        for paths in ((), (self.a,), ("--demo", self.a, self.b)):
+            with self.subTest(paths=paths), self.assertRaises(SystemExit) as exc:
+                cli(*paths)
+            self.assertEqual(exc.exception.code, 2)
+
+    def test_new_service_access_and_ports_trigger_attention(self):
+        settings = {
+            "privileged": True,
+            "network_mode": "host",
+            "cap_add": ["SYS_ADMIN"],
+            "user": "0",
+            "devices": [SECRET],
+            "volumes_from": [SECRET],
+            "ports": [{"target": 80, "published": "9000"}],
+        }
+        for key, value in settings.items():
+            with self.subTest(key=key):
+                doc = {
+                    "name": "alpha",
+                    "services": {"web": {"image": "app"}, "job": {key: value}},
+                }
+                self.b.write_text(json.dumps(doc), encoding="utf8")
+                rc, out, err = cli(self.a, self.b, "--fail-on", "attention", "-f", "json")
+                self.assertEqual((rc, err), (1, ""))
+                self.assertNotIn(SECRET, out)
+                codes = [
+                    f["code"] for f in json.loads(out)["findings"] if f["level"] == "attention"
+                ]
+                self.assertEqual(codes, ["port.added" if key == "ports" else "service." + key])
+
+    def test_unescaped_yaml_matches_json_surrogate_pair(self):
+        doc = stack()
+        web = doc["services"]["web"]
+        web["volumes"] = [{"type": "bind", "source": "/data/🐳", "target": "/files"}]
+        web["environment"] = {"🐳": "🐳"}
+        web["privileged"] = True
+        self.b.write_text(json.dumps(doc), encoding="utf8")
+        for escaped in (True, False):
+            self.a.write_text(json.dumps(doc, ensure_ascii=escaped), encoding="utf8")
+            self.assertEqual(cli(self.a, self.b, "--fail-on", "change")[0], 0)
+
+    def test_invalid_escapes_and_malformed_json_never_print_values(self):
+        for path, raw in (
+            (self.a, r'services: {web: {image: "SECRET\U00110000"}}'),
+            (self.a, r'services: {web: {image: "SECRET\udc01"}}'),
+            (self.b, r'{"services":{"web":{"image":"SECRET\ud800"}}}'),
+            (self.b, '{"services":{"web":{"image":"SECRET",}}}'),
+            (self.b, '{"services":{"web":{"image":"SECRET","image":"x"}}}'),
+            (self.b, '{"services":{"web":{"image":"SECRET","other":NaN}}}'),
+        ):
+            with self.subTest(raw=raw):
+                path.write_text(raw, encoding="utf8")
+                rc, out, err = cli(path, path)
+                self.assertEqual((rc, out), (2, ""))
+                self.assertNotIn("SECRET", err)
+                self.assertNotIn("Traceback", err)
+
     def test_different_thresholds(self):
         self.b.write_text(
             '{"name":"alpha","services":{"web":{"image":"app:2"}}}', encoding="utf8"
@@ -191,6 +265,46 @@ class Identity(unittest.TestCase):
         self.web["volumes"] = list(reversed(original["volumes"]))
         self.web["ports"] = list(reversed(original["ports"]))
         self.assertEqual(self.codes(), [])
+
+    def test_equivalent_defaults_and_capability_order(self):
+        web = self.a["services"]["web"]
+        web["cap_add"] = ["CHOWN", "SETUID"]
+        self.web["cap_add"] = ["SETUID", "CHOWN"]
+        self.web["volumes"][0]["volume"] = {}
+        self.web["privileged"] = "false"
+        web["ports"] = [{"target": "80"}]
+        self.web["ports"] = [{"target": "80", "mode": "ingress"}]
+        self.assertEqual(self.codes(), [])
+        self.web["cap_add"].append("NET_ADMIN")
+        self.web["ports"][0]["mode"] = "host"
+        self.web["volumes"][0]["volume"]["nocopy"] = "true"
+        self.assertEqual(self.codes(), ["mount.settings", "port.settings", "service.cap_add"])
+
+    def test_inherited_mount_removal_and_mode_change(self):
+        self.a["services"]["web"]["volumes_from"] = ["db:rw"]
+        self.web["volumes_from"] = ["db"]
+        self.assertEqual(self.codes(), [])
+        for refs in ([], ["db:ro"]):
+            self.web["volumes_from"] = refs
+            self.assertEqual(self.codes(), ["service.volumes_from"])
+            self.assertEqual(compare(self.a, self.b)[0]["level"], "attention")
+
+    def test_new_child_mount_can_hide_existing_data(self):
+        for parent, target in (("/data/", "/data/photos/raw"), (r"C:\Data", r"c:\data\Photos")):
+            with self.subTest(target=target):
+                for doc in (self.a, self.b):
+                    doc["services"]["web"]["volumes"][0]["target"] = parent
+                self.web["volumes"].append({"type": "tmpfs", "target": target})
+                self.assertEqual(self.codes(), ["mount.shadowed"])
+                finding = compare(self.a, self.b)[0]
+                self.assertEqual(finding["level"], "attention")
+                self.assertNotIn(target, finding["message"])
+                self.web["volumes"].pop()
+
+    def test_sibling_or_other_service_does_not_shadow(self):
+        self.web["volumes"].append({"type": "tmpfs", "target": "/database"})
+        self.b["services"]["other"] = {"volumes": [{"type": "tmpfs", "target": "/data/sub"}]}
+        self.assertEqual(self.codes(), ["mount.added", "service.added", "mount.added"])
 
     def test_ipv6_loopback_to_wildcard(self):
         self.a["services"]["web"]["ports"] = [

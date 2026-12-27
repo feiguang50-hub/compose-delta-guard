@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "compose-delta-guard"
-version = "0.1.0"
+version = "0.1.1"
 description = "Offline upgrade review for rendered Docker Compose snapshots"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,8 +20,12 @@ Issues = "https://github.com/feiguang50-hub/compose-delta-guard/issues"
 [project.scripts]
 compose-delta-guard = "compose_delta_guard.__main__:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["compose_delta_guard", "compose_delta_guard.examples"]
+package-dir = {"" = "src", "compose_delta_guard.examples" = "examples"}
+
+[tool.setuptools.package-data]
+"compose_delta_guard.examples" = ["before.yaml", "after.json"]
 
 [tool.ruff]
 line-length = 96

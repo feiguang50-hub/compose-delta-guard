@@ -6,14 +6,16 @@
 
 Imagine moving a stack from `archive` to `archive-next`. Both files still mount `catalog` at `/var/lib/library`. The default volume name can change with the project. The upgraded service may open an empty library while your original data stays on the old volume.
 
-## Try the example
+## Try it without Docker
 
-Use Python 3.10+ and run these commands in the repository root. Use `pipx install .` for an isolated CLI or `python -m pip install .` inside a virtual environment.
+With Python 3.10+ and pipx, run these commands from any directory. The example ships in the package.
 
 ```sh
-pipx install .
-compose-delta-guard examples/before.yaml examples/after.json
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.1.1/compose_delta_guard-0.1.1-py3-none-any.whl
+compose-delta-guard --demo
 ```
+
+To install from a local checkout, run `pipx install .` in its root directory. In a virtual environment you can replace `pipx install` with `python -m pip install`.
 
 The [before](examples/before.yaml) and [after](examples/after.json) snapshots use fictitious data. The first three findings explain what to check before starting the upgraded service.
 
@@ -45,17 +47,22 @@ Docker documents [config rendering](https://docs.docker.com/reference/cli/docker
 
 | Area | Comparison |
 | --- | --- |
-| Storage | Match service and container target, ignoring mount order. Resolve named volumes using explicit names, external names or the project prefix. Check bind paths, read-only flags, driver options and other mount settings. Count remaining references across all new services. |
+| Storage | Match service and container target, ignoring mount order. Resolve named volumes using explicit names, external names or the project prefix. Check bind paths, read-only flags, driver options and other mount settings. Count direct references across all new services. |
 | Ports | Compare host IP, published port, container port and protocol. Show additions, removals and publishing option changes. |
 | Configuration | Flag changed image references, count environment additions, removals and edits, and report changed service settings or top-level definitions. Unrecognized fields appear as `other`. |
 
-`CHECK` covers project renames, service removals, replaced or removed volume and bind mounts, mount option changes, new non-loopback bindings, port option changes and selected access settings such as `privileged` and `user`. `INFO` covers the other differences. Review both.
+`CHECK` covers project renames, service removals, replaced or removed volume and bind mounts, mount option changes, new non-loopback bindings, port option changes and selected access settings. **New services are also checked** for published ports and settings such as `privileged`, `user`, `network_mode`, and `cap_add`. Other differences appear as `INFO`.
+
+Two storage warnings are easy to miss in a text diff:
+
+- `mount.shadowed` warns when a new mount may hide files under a previous volume or bind mount. For example, adding a tmpfs at `/files/album` can hide the album on `/files`. Use `--show-storage` locally to inspect the two paths.
+- `service.volumes_from` flags changed [inherited mounts](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from). Check the source service or container and read/write permissions. The tool does not expand inherited mounts or count them as direct references.
 
 ## Share or automate a review
 
 ```sh
-compose-delta-guard examples/before.yaml examples/after.json -f markdown > report.md
-compose-delta-guard examples/before.yaml examples/after.json -f json --fail-on attention
+compose-delta-guard --demo -f markdown > report.md
+compose-delta-guard --demo -f json --fail-on attention
 ```
 
 The second example exits with **1** by design. JSON contains `status` (`unchanged`, `changed` or `attention`), an `attention` count, `storage_details` and `findings`. Each finding includes `service` (null for project changes), `code`, `level` and `message`.
@@ -70,7 +77,7 @@ Reports retain service names, port numbers, protocol, binding scope and mount po
 
 ## Limits and development
 
-- Use one rendered UTF-8 YAML or JSON document per file, up to 8 MiB. Use expanded ports, mounts and environment maps. Duplicate keys and YAML aliases are rejected. The checks cover supported shapes and do not replace Compose validation.
+- Use one rendered UTF-8 YAML or JSON document per file, up to 8 MiB. Files ending in `.json` require valid JSON. Use expanded ports, mounts and environment maps. Duplicate keys and YAML aliases are rejected. The checks cover supported shapes and do not replace Compose validation.
 - A missing reference does not prove deletion. Bind paths are compared as strings. Anonymous volumes have no stable source to track. Compose defaults, profiles and version differences can affect the result.
 - No containers, file contents, symlinks, registry digests behind unchanged tags or backups are inspected. The CLI never deploys, migrates or modifies a stack.
 

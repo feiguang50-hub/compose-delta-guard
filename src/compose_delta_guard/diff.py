@@ -2,8 +2,36 @@
 
 import json
 from collections import Counter
+from pathlib import PurePosixPath, PureWindowsPath
 
 from .model import endpoint, physical
+
+ACCESS = {
+    "privileged": "Check whether the container needs privileged access.",
+    "user": "Verify the process user and file ownership on mounted storage.",
+    "cap_add": "Review the requested Linux capabilities.",
+    "cap_drop": "Review the Linux capabilities being dropped.",
+    "network_mode": "Check network isolation and which interfaces are reachable.",
+    "devices": "Review which host devices are available to the container.",
+    "read_only": "Check which paths the container needs to write.",
+    "volumes_from": "Verify inherited mounts and their read/write permissions.",
+    "tmpfs": "Check whether temporary storage hides files or replaces persistent storage.",
+}
+
+KNOWN = {
+    "command",
+    "entrypoint",
+    "networks",
+    "restart",
+    "healthcheck",
+    "configs",
+    "secrets",
+    "build",
+    "labels",
+    "depends_on",
+    "deploy",
+    "container_name",
+}
 
 
 def storage(doc, mount):
@@ -17,6 +45,9 @@ def storage(doc, mount):
 def mount_settings(doc, mount):
     result = {k: v for k, v in mount.items() if k not in {"source", "type", "target"}}
     result.setdefault("read_only", "false")
+    kind = mount["type"]
+    if result.get(kind) == {}:
+        del result[kind]
     if mount["type"] == "volume" and "source" in mount:
         definition = doc["volumes"][mount["source"]]
         result["definition"] = {k: v for k, v in definition.items() if k != "name"}
@@ -39,15 +70,40 @@ def describe(index, mount, doc, details):
     return label
 
 
+def container_path(target):
+    return PurePosixPath(target) if target.startswith("/") else PureWindowsPath(target)
+
+
+def parent_storage(old_paths, service, target):
+    # Only the closest old mount was visible. /data does not cover /database.
+    for parent in container_path(target).parents:
+        item = old_paths.get((service, parent))
+        if item:
+            return item if item[1]["type"] in {"bind", "volume"} else None
+    return None
+
+
 def changes_to_storage(old, new, details, add):
     a, b = mounts(old), mounts(new)
+    old_paths = {(name, container_path(target)): value for (name, target), value in a.items()}
     used = Counter(storage(new, m) for _, m in b.values())
     for key in sorted(a.keys() | b.keys()):
-        service, _ = key
+        service, target = key
         if key not in a:
             i, current = b[key]
             label = describe(i, current, new, details)
-            add(service, "mount.added", f"New mount {label}. Check its initial contents.")
+            parent = parent_storage(old_paths, service, target)
+            if parent:
+                orig = describe(*parent, old, details)
+                add(
+                    service,
+                    "mount.shadowed",
+                    f"New mount {label} may hide files under old {orig}. "
+                    "Check the nested path before deploying.",
+                    True,
+                )
+            else:
+                add(service, "mount.added", f"New mount {label}. Check its initial contents.")
             continue
 
         i, previous = a[key]
@@ -101,14 +157,51 @@ def changes_to_ports(service, left, right, add):
         add(service, code, message, added and scope != "loopback")
 
     def options(port):
-        return {
+        settings = {
             k: v
             for k, v in port.items()
             if k not in {"protocol", "target", "published", "host_ip"}
         }
+        settings.setdefault("mode", "ingress")
+        return settings
 
     if any(options(a[k]) != options(b[k]) for k in a.keys() & b.keys()):
         add(service, "port.settings", "Port metadata or publishing mode changed.", True)
+
+
+def setting(service, key):
+    if key in {"cap_add", "cap_drop"}:
+        return set(service.get(key, []))
+    if key in {"privileged", "read_only"}:
+        return service.get(key, "false")
+    if key == "volumes_from":
+        # A reference to "worker" inherits the same access as "worker:rw".
+        return [
+            ref.removesuffix(":rw") if ":" in ref.removeprefix("container:") else ref
+            for ref in service.get(key, [])
+        ]
+    if key in {"devices", "tmpfs"}:
+        return service.get(key, [])
+    return service.get(key)
+
+
+def changes_to_settings(service, left, right, added, add):
+    # An added service still needs access and inherited storage checks.
+    if added:
+        keys = right.keys() & ACCESS.keys()
+    else:
+        keys = (left.keys() | right.keys()) - {"image", "environment", "ports", "volumes"}
+    for key in sorted(keys):
+        if setting(left, key) == setting(right, key):
+            continue
+        if key in ACCESS:
+            change = (
+                "Added" if key not in left else "Removed" if key not in right else "Changed"
+            )
+            add(service, "service." + key, f"{change} {key}. {ACCESS[key]}", True)
+        else:
+            label = key if key in KNOWN else "other"
+            add(service, "service." + label, f"Service setting changed ({label}).")
 
 
 def compare(old, new, details=False):
@@ -135,6 +228,7 @@ def compare(old, new, details=False):
             continue
         left, right = a.get(service, {}), b[service]
         changes_to_ports(service, left, right, add)
+        changes_to_settings(service, left, right, service not in a, add)
         if service not in a:
             add(service, "service.added", "Service added or renamed.")
             continue
@@ -147,39 +241,6 @@ def compare(old, new, details=False):
                 service,
                 "environment.changed",
                 f"Environment: {len(y.keys() - x.keys())} added, {len(x.keys() - y.keys())} removed, {count} changed.",
-            )
-        for key in sorted(
-            (left.keys() | right.keys()) - {"image", "environment", "ports", "volumes"}
-        ):
-            if left.get(key) == right.get(key):
-                continue
-            known = {
-                "command",
-                "entrypoint",
-                "network_mode",
-                "networks",
-                "user",
-                "privileged",
-                "devices",
-                "cap_add",
-                "restart",
-                "healthcheck",
-                "configs",
-                "secrets",
-                "read_only",
-                "build",
-                "labels",
-                "depends_on",
-                "deploy",
-                "container_name",
-            }
-            label = key if key in known else "other"
-            add(
-                service,
-                "service." + label,
-                f"Service setting changed ({label}).",
-                key
-                in {"privileged", "user", "cap_add", "network_mode", "devices", "read_only"},
             )
     for key in sorted((old.keys() | new.keys()) - {"name", "services"}):
         if old.get(key) != new.get(key):
