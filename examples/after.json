@@ -1,0 +1,22 @@
+{
+  "name": "archive-next",
+  "services": {
+    "library": {
+      "image": "local.example/library:2",
+      "environment": {
+        "LIBRARY_MODE": "standard",
+        "DB_PASSWORD": "demo-only-new"
+      },
+      "ports": [
+        {"target": 8080, "published": "8090", "protocol": "tcp"}
+      ],
+      "volumes": [
+        {"type": "bind", "source": "/srv/photos", "target": "/photos", "read_only": true},
+        {"type": "volume", "source": "catalog", "target": "/var/lib/library"}
+      ]
+    }
+  },
+  "volumes": {
+    "catalog": {"name": "archive-next_catalog"}
+  }
+}

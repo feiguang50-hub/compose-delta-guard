@@ -1,0 +1,23 @@
+name: archive
+services:
+  library:
+    image: local.example/library:1
+    environment:
+      LIBRARY_MODE: standard
+      DB_PASSWORD: demo-only-old
+    ports:
+      - target: 8080
+        host_ip: 127.0.0.1
+        published: "8090"
+        protocol: tcp
+    volumes:
+      - type: volume
+        source: catalog
+        target: /var/lib/library
+      - type: bind
+        source: /srv/photos
+        target: /photos
+        read_only: true
+volumes:
+  catalog:
+    name: archive_catalog

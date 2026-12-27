@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "compose-delta-guard"
+version = "0.1.0"
+description = "Offline upgrade review for rendered Docker Compose snapshots"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ["PyYAML>=6.0.2,<7"]
+keywords = ["docker", "compose", "homelab", "self-hosted", "migration"]
+
+[project.urls]
+Source = "https://github.com/feiguang50-hub/compose-delta-guard"
+Issues = "https://github.com/feiguang50-hub/compose-delta-guard/issues"
+
+[project.scripts]
+compose-delta-guard = "compose_delta_guard.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 96
+target-version = "py310"
+[tool.ruff.lint]
+select = ["E4","E7","E9","F","I","UP","B"]
