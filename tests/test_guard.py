@@ -133,6 +133,41 @@ class Snapshots(unittest.TestCase):
                 if replacement:
                     self.assertIn(SECRET, private)
 
+    def test_move_preserves_access_change_without_exposing_paths(self):
+        old = stack()
+        old["services"]["web"]["volumes"][0]["read_only"] = True
+        new = stack()
+        new["services"]["web"]["volumes"][0]["target"] = "/照片/" + SECRET
+        new["volumes"]["db"]["driver_opts"] = {"key": SECRET + "_option"}
+        self.a.write_text(json.dumps(old), encoding="utf8")
+        self.b.write_text(json.dumps(new), encoding="utf8")
+        for fmt in ("text", "markdown", "json"):
+            code, public, err = cli(self.a, self.b, "--fail-on", "attention", "-f", fmt)
+            self.assertEqual((code, err), (1, ""))
+            self.assertIn("mount.moved", public)
+            self.assertIn("read-only -> read-write", public)
+            self.assertIn("driver settings", public)
+            for private in [SECRET, "/data", "alpha_db"]:
+                self.assertNotIn(private, public)
+        raw = cli(self.a, self.b, "--show-storage")[1]
+        self.assertIn('-   [1]  "/data"', raw)
+        self.assertIn('+   [1]  "/照片/', raw)
+        self.assertNotIn(SECRET + "_option", raw)
+        doc = json.loads(cli(self.a, self.b, "--show-storage", "-f", "json")[1])
+        self.assertEqual(doc["attention"], 1)
+        move = next(row for row in doc["findings"] if row["code"] == "mount.moved")
+        self.assertEqual(move["storage"]["before"]["target"], "/data")
+        self.assertEqual(move["storage"]["after"]["target"], "/照片/" + SECRET)
+        self.assertNotIn(SECRET + "_option", str(doc))
+
+    def test_invalid_snapshot_returns_json_without_the_original_text(self):
+        self.b.write_text('{"services":{"bad":"' + SECRET + '",}}', encoding="utf8")
+        rc, out, err = cli(self.a, self.b, "-f", "json")
+        self.assertEqual((rc, err), (2, ""))
+        data = json.loads(out)
+        self.assertEqual((data["status"], data["source"]), ("invalid", "after"))
+        self.assertNotIn(SECRET, out)
+
     def test_unrecognized_mount_access_is_not_guessed(self):
         doc = stack()
         doc["services"]["web"]["volumes"][0]["read_only"] = SECRET
@@ -309,7 +344,7 @@ class Snapshots(unittest.TestCase):
         self.assertNotIn(b"demo-only", proc.stdout)
         report = json.loads(proc.stdout)
         self.assertEqual(report["attention"], 3)
-        self.assertEqual(len(report["findings"]), 7)
+        self.assertEqual(len(report["findings"]), 6)
 
 
 class Identity(unittest.TestCase):
@@ -437,12 +472,51 @@ class Identity(unittest.TestCase):
         self.b["services"]["other"] = {"volumes": [{"type": "tmpfs", "target": "/data/sub"}]}
         self.assertEqual(self.codes(), ["mount.added", "service.added", "mount.added"])
 
+    def test_no_move_guess_for_repeated_or_anonymous_sources(self):
+        for source in [{"source": "db"}, {}]:
+            self.a["services"]["web"]["volumes"] = [
+                {"type": "volume", "target": "/data", **source},
+                {"type": "volume", "target": "/more", **source},
+            ]
+            self.web["volumes"] = [{"type": "volume", "target": "/new", **source}]
+            self.assertEqual(self.codes(), ["mount.removed", "mount.removed", "mount.added"])
+            if not source:
+                self.a["services"]["web"]["volumes"].pop()
+                self.assertNotIn("mount.moved", self.codes())
+
+    def test_bind_move_nested_under_retained_volume(self):
+        prior = self.a["services"]["web"]["volumes"]
+        prior.append({"type": "bind", "source": "/host", "target": "/cache"})
+        self.web["volumes"].append({"type": "bind", "source": "/host", "target": "/data/sub"})
+        self.assertEqual(self.codes(), ["mount.moved", "mount.shadowed"])
+        self.assertNotIn("/host", str(compare(self.a, self.b)))
+
+    def test_moving_below_previous_path_is_not_shadowing_by_itself(self):
+        self.web["volumes"][0]["target"] = "/data/sub"
+        self.assertEqual(self.codes(), ["mount.moved"])
+
+    def test_port_address_changes_are_paired_only_when_unique(self):
+        left = self.a["services"]["web"]
+        left["ports"] = [{"target": "8080", "host_ip": "127.0.0.1"}]
+        self.web["ports"] = [{"target": "8080", "host_ip": "127.0.0.2"}]
+        self.assertEqual(self.codes(), ["port.binding"])
+        (item,) = compare(self.a, self.b)
+        self.assertEqual(item["level"], "change")
+        self.assertIn("loopback", item["message"])
+        self.assertNotIn("127.0.0.", str(item))
+        self.web["ports"][0]["mode"] = "host"
+        (changed,) = compare(self.a, self.b)
+        self.assertIn("publishing mode", changed["message"])
+        self.assertEqual(changed["level"], "attention")
+        left["ports"].append({"target": "8080", "host_ip": "127.0.0.3"})
+        self.assertEqual(self.codes(), ["port.added", "port.removed", "port.removed"])
+
     def test_ipv6_loopback_to_wildcard(self):
         self.a["services"]["web"]["ports"] = [
             {"target": "53", "protocol": "udp", "host_ip": "::1"}
         ]
         self.web["ports"] = [{"target": "53", "protocol": "udp", "host_ip": "::"}]
-        self.assertEqual(self.codes(), ["port.added", "port.removed"])
+        self.assertEqual(self.codes(), ["port.binding"])
         self.assertEqual(compare(self.a, self.b)[0]["level"], "attention")
 
     def test_new_service_does_not_hide_publication(self):

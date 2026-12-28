@@ -24,7 +24,7 @@ jobs:
           compose-delta-guard before.yaml before.json --fail-on change
           docker compose -f examples/after.json config -o after.yaml
           compose-delta-guard before.json after.yaml -f json > report.json
-          python -c 'import json; r = json.load(open("report.json")); assert {"mount.replaced", "project.name", "port.added"} <= {i["code"] for i in r["findings"] if i["level"] == "attention"}'
+          python -c 'import json; r = json.load(open("report.json")); assert {"mount.replaced", "project.name", "port.binding"} <= {i["code"] for i in r["findings"] if i["level"] == "attention"}'
   package:
     runs-on: ubuntu-latest
     steps:

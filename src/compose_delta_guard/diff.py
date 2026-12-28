@@ -1,7 +1,7 @@
 """Match by service and container target. Keep raw model values out of findings."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import PurePosixPath, PureWindowsPath
 
 from .model import endpoint, physical
@@ -68,11 +68,17 @@ def mounts(doc):
     return result
 
 
+def quoted(value):
+    # Keep international paths legible, but escape controls and text-direction overrides.
+    text = json.dumps(value, ensure_ascii=False)
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
 def describe(index, mount, doc, details):
     kind, source = storage(doc, mount)
     label = f"{kind} [{index}]"
     if details:
-        label += " " + json.dumps(source) + " to " + json.dumps(mount["target"])
+        label += " " + quoted(source) + " to " + quoted(mount["target"])
     return label
 
 
@@ -100,17 +106,73 @@ def access_change(previous, current):
     return None if before == after else f"{before} -> {after}"
 
 
+def unique_pairs(left, right):
+    """Match a removed entry to one added entry only when neither is ambiguous."""
+    for identity, old_keys in left.items():
+        new_keys = right.get(identity, ())
+        if len(old_keys) == len(new_keys) == 1:
+            yield old_keys[0], new_keys[0]
+
+
+def moves(old, new, a, b):
+    def by_source(doc, entries):
+        groups = defaultdict(list)
+        for key, (_, mount) in entries.items():
+            kind, source = storage(doc, mount)
+            if kind in {"volume", "bind"} and source:
+                groups[key[0], kind, source].append(key)
+        return groups
+
+    # A target still present on both sides takes precedence (including source swaps).
+    pairs = unique_pairs(by_source(old, a), by_source(new, b))
+    return {after: before for before, after in pairs if before not in b and after not in a}
+
+
+def setting_changes(old, new, previous, current):
+    before, after = mount_settings(previous), mount_settings(current)
+    changes = []
+    access = access_change(previous, current)
+    if access:
+        changes.append(f"Mount access: {access}.")
+        del before["read_only"], after["read_only"]
+    if before != after:
+        changes.append("Mount options changed.")
+    old_driver, old_volume = volume_settings(old, previous)
+    new_driver, new_volume = volume_settings(new, current)
+    if old_driver != new_driver:
+        changes.append("Volume driver settings changed.")
+    if old_volume != new_volume:
+        changes.append("Volume definition changed.")
+    return changes
+
+
 def changes_to_storage(old, new, details, add):
     a, b = mounts(old), mounts(new)
     old_paths = {(name, container_path(target)): value for (name, target), value in a.items()}
     used = Counter(storage(new, m) for _, m in b.values())
-    for key in sorted(a.keys() | b.keys()):
+    relocated = moves(old, new, a, b)
+    for key in sorted((a.keys() | b.keys()) - set(relocated.values())):
         service, target = key
         if key not in a:
             i, current = b[key]
             label = describe(i, current, new, details)
             parent = parent_storage(old_paths, service, target)
-            if parent:
+            if key in relocated:
+                j, previous = a[relocated[key]]
+                kind, source = storage(old, previous)
+                notes = setting_changes(old, new, previous, current)
+                label_move = f"[{j}]" if i == j else f"[{j}] -> [{i}]"
+                message = f"{kind.capitalize()} {label_move} moved to a new container path."
+                item = add(service, "mount.moved", " ".join([*notes, message]), True)
+                if details:
+                    item["storage"] = {
+                        "type": kind,
+                        "source": source,
+                        "before": {"index": j, "target": previous["target"]},
+                        "after": {"index": i, "target": target},
+                        "changes": notes,
+                    }
+            if parent and (service, parent[1]["target"]) in b:
                 orig = describe(*parent, old, details)
                 add(
                     service,
@@ -118,7 +180,7 @@ def changes_to_storage(old, new, details, add):
                     f"New mount {label} may hide files under {orig}.",
                     True,
                 )
-            else:
+            elif key not in relocated:
                 add(service, "mount.added", f"Added {label}.")
             continue
 
@@ -127,21 +189,8 @@ def changes_to_storage(old, new, details, add):
         identity = storage(old, previous)
         if key in b:
             j, current = b[key]
-            access = access_change(previous, current)
             if identity == storage(new, current):
-                before, after = mount_settings(previous), mount_settings(current)
-                changes = []
-                if access:
-                    changes.append(f"Mount access: {access}.")
-                    del before["read_only"], after["read_only"]
-                if before != after:
-                    changes.append("Mount options changed.")
-                old_driver, old_volume = volume_settings(old, previous)
-                new_driver, new_volume = volume_settings(new, current)
-                if old_driver != new_driver:
-                    changes.append("Volume driver settings changed.")
-                if old_volume != new_volume:
-                    changes.append("Volume definition changed.")
+                changes = setting_changes(old, new, previous, current)
                 if changes:
                     add(
                         service,
@@ -150,6 +199,7 @@ def changes_to_storage(old, new, details, add):
                         True,
                     )
                 continue
+            access = access_change(previous, current)
             code = "mount.replaced"
             message = f"{orig} -> {describe(j, current, new, details)} at the same target."
             if access:
@@ -189,21 +239,12 @@ def bindings(service):
 
 def changes_to_ports(service, left, right, add):
     a, b = bindings(left), bindings(right)
-    previous = {}
-    for key in a.keys() - b.keys():
-        previous.setdefault(key[:3], []).append(key[3])
-    for k in sorted(a.keys() ^ b.keys()):
-        target, protocol, published, scope, _ = k
-        added = k in b
-        code = "port.added" if added else "port.removed"
-        action = "Added" if added else "Removed"
-        message = f"{action} {scope} binding, host {published} -> {target}/{protocol}."
-        was = previous.get(k[:3], [])
-        if added and len(was) == 1 and was[0] != scope:
-            message = f"Host {published} -> {target}/{protocol}, {was[0]} -> {scope}."
-            if was[0] == "loopback" and scope == "wildcard":
-                message += " May be reachable beyond localhost."
-        add(service, code, message, added and scope != "loopback")
+
+    def by_socket(entries):
+        groups = defaultdict(list)
+        for binding in entries:
+            groups[binding[:3]].append(binding)
+        return groups
 
     def options(port):
         settings = {
@@ -213,6 +254,32 @@ def changes_to_ports(service, left, right, add):
         }
         settings.setdefault("mode", "ingress")
         return settings
+
+    removed, added = a.keys() - b.keys(), b.keys() - a.keys()
+    pairs = sorted(unique_pairs(by_socket(removed), by_socket(added)))
+    for before, after in pairs:
+        removed.remove(before)
+        added.remove(after)
+        target, protocol, published, scope, _ = after
+        message = f"Host {published} -> {target}/{protocol}"
+        if before[3] == scope:
+            message += f". Host address changed within the same scope ({scope})."
+        else:
+            message += f", {before[3]} -> {scope}."
+            if before[3] == "loopback" and scope == "wildcard":
+                message += " May be reachable beyond localhost."
+        metadata = options(a[before]) != options(b[after])
+        if metadata:
+            message += " Port metadata or publishing mode changed."
+        add(service, "port.binding", message, scope != "loopback" or metadata)
+
+    for key in sorted(removed | added):
+        target, protocol, published, scope, _ = key
+        new = key in added
+        code = "port.added" if new else "port.removed"
+        action = "Added" if new else "Removed"
+        message = f"{action} {scope} binding, host {published} -> {target}/{protocol}."
+        add(service, code, message, new and scope != "loopback")
 
     if any(options(a[k]) != options(b[k]) for k in a.keys() & b.keys()):
         add(service, "port.settings", "Port metadata or publishing mode changed.", True)

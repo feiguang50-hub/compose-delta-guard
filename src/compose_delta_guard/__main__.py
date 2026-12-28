@@ -8,17 +8,24 @@ from pathlib import Path
 from textwrap import wrap
 
 from . import __version__
-from .diff import compare
+from .diff import compare, quoted
 from .model import SnapshotError, read
 
 
 def _storage_lines(change):
     # Use quoted paths so control characters cannot affect the terminal.
-    lines = ["    at " + json.dumps(change["target"])]
+    if "source" in change:  # same source, different target
+        lines = [f"    {change['type']}  {quoted(change['source'])}"]
+        for sign, side in (("-", "before"), ("+", "after")):
+            mount = change[side]
+            lines.append(f"{sign}   [{mount['index']}]  {quoted(mount['target'])}")
+        lines.extend("    " + note for note in change["changes"])
+        return lines
+    lines = ["    at " + quoted(change["target"])]
     for sign, side in (("-", "before"), ("+", "after")):
         mount = change[side]
         source = mount["source"]
-        name = json.dumps(source) if source is not None else "(no source)"
+        name = quoted(source) if source is not None else "(no source)"
         lines.append(f"{sign}   {mount['type']} [{mount['index']}]  {name}")
     if "access" in change:
         lines.append(f"    Mount access: {change['access']}")
@@ -100,6 +107,8 @@ def render(findings, fmt, details):
 
 
 def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(
         prog="compose-delta-guard",
         description="Compare two files produced by docker compose config.",
@@ -161,7 +170,14 @@ Exit codes: 0 completed, 1 selected threshold met, 2 invalid input or usage.""",
         b = read(args.after)
         changes = compare(a, b, args.show_storage)
     except SnapshotError as exc:
-        print(f"Invalid {side} snapshot. {exc}", file=sys.stderr)
+        if args.format == "json":
+            print(
+                json.dumps(
+                    {"status": "invalid", "source": side, "message": str(exc), "findings": []}
+                )
+            )
+        else:
+            print(f"Invalid {side} snapshot. {exc}", file=sys.stderr)
         return 2
     print(render(changes, args.format, args.show_storage))
     if args.fail_on == "change" and changes:
