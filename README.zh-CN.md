@@ -1,41 +1,41 @@
 # ComposeDeltaGuard
 
-把相册服务从 `archive` 目录搬到 `archive-next`，启动后照片全没了。两份配置明明都写着 `catalog:/var/lib/library`，为什么？
+比较两份 Docker Compose 配置，列出卷、挂载权限、端口和服务设置的变化。
 
-下面是[示例配置](examples/)里 Docker Compose 实际解析出的卷名。
+[English](README.md) · [示例配置](examples/) · [Markdown 报告](examples/report.md)
+
+```sh
+compose-delta-guard before.json after.json --show-storage
+```
 
 ```diff
   mount.replaced
     at "/var/lib/library"
 -   volume [1]  "archive_catalog"
 +   volume [2]  "archive-next_catalog"
-    Direct mounts of the old source after this change: 0
+    Remaining direct mounts of old source: 0
 ```
 
-容器里的路径没变，挂进去的卷换了。先核对项目名和备份，原始数据可能还在旧卷里。
+这个例子里，项目名从 `archive` 改成了 `archive-next`。容器路径仍是 `/var/lib/library`，对应的卷名变了。新配置里没有服务直接挂载旧卷。旧卷是否还在，需要到主机上确认。
 
-[English](README.md) · [查看隐藏路径后的报告](examples/report.md)
+## 安装
 
-## 自己试一次
-
-使用 Python 3.10 或更高版本和 pipx。演示直接读取安装包里的两份配置，无需安装 Docker。
+需要 Python 3.10 或更高版本和 pipx。`--demo` 读取内置示例，无需启动 Docker。
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.1/compose_delta_guard-0.2.1-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.2/compose_delta_guard-0.2.2-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
-再看一眼 8090 端口。旧配置只允许本机访问，新配置改成了通配地址。外部能否连入还取决于主机和网络设置。
+## 比较两次部署的配置
 
-## 升级自己的服务
-
-先在旧项目目录执行第一条命令。把 `/private` 换成仓库外的私有目录，**渲染结果可能包含密码和令牌**。
+在旧项目目录里运行以下命令。把 `/private` 换成仓库外的私有目录，**渲染结果可能包含密码和令牌**。
 
 ```sh
 docker compose config --format json --output /private/before.json
 ```
 
-切到新项目目录，把新配置直接传给对比工具，省去第二个临时文件。
+在新项目目录中，用管道传入新配置。
 
 ```sh
 docker compose config --format json | compose-delta-guard /private/before.json - --show-storage
@@ -51,9 +51,9 @@ docker compose config --format json | compose-delta-guard /private/before.json -
 
 出现 `Mount access: read-only -> read-write`，表示挂载配置放开了只读限制。即使同时更换了卷，也会保留这条提示。实际能否写入还要看主机权限。
 
-`CHECK` 表示建议优先核对，包括项目改名、移除服务、替换或移除卷与绑定挂载、挂载选项变化、新增非回环监听、端口设置变化以及权限变更。**新增服务也会检查**端口和 `privileged`、`user`、`network_mode`、`cap_add` 等设置。其他差异显示为 `INFO`。
+`CHECK` 表示建议优先核对，包括项目改名、移除服务、替换或移除卷与绑定挂载、挂载选项变化、新增非回环监听、端口设置变化以及权限变更。对新增服务也检查端口和 `privileged`、`user`、`network_mode`、`cap_add` 等设置。其他差异显示为 `INFO`。
 
-两类容易忽略的存储变化也会提示核对。
+以下两项需要核对挂载关系。
 
 - `mount.shadowed` 表示新挂载可能遮住旧卷或绑定目录里的文件。例如，在原有 `/files` 下新增一个 `/files/album` 临时盘后，原有照片可能不可见。可以在本机用 `--show-storage` 查看两处路径。
 - `service.volumes_from` 表示[继承挂载](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from)有变化，请检查来源服务或容器以及读写权限。工具不会展开继承挂载，统计来源引用次数时只计算直接挂载。
@@ -65,7 +65,7 @@ compose-delta-guard --demo -f markdown > report.md
 compose-delta-guard --demo -f json --fail-on attention
 ```
 
-第二个示例按预期返回 **1**。JSON 包含 `status`（`unchanged`、`changed` 或 `attention`）、`attention` 数量、`storage_details` 和 `findings`。每条记录含 `service`（项目级变动为 null）、`code`、`level`、`message`。
+第二条命令检测到 `CHECK` 项，退出码为 1。JSON 包含 `status`（`unchanged`、`changed` 或 `attention`）、`attention` 数量、`storage_details` 和 `findings`。每条记录含 `service`（项目级变动为 null）、`code`、`level`、`message`。
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -75,7 +75,7 @@ compose-delta-guard --demo -f json --fail-on attention
 
 报告保留服务名、端口号、协议、绑定范围和挂载序号，分享前请确认这些信息可以公开。默认隐藏具体 IP、项目名、存储路径、卷名、镜像引用、环境变量名与值、命令和标签内容。只有终端文本和 JSON 允许用 `--show-storage` 显示挂载来源与目标。
 
-## 使用边界与开发
+## 限制与开发
 
 每个文件须为一份已渲染的 UTF-8 YAML 或 JSON 文档，大小不超过 8 MiB。`.json` 文件按严格 JSON 格式读取。端口和挂载需采用展开格式，环境变量需采用映射形式。不支持重复键或 YAML 别名。请先用 Compose 验证配置。
 

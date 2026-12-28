@@ -1,31 +1,33 @@
 # ComposeDeltaGuard
 
-A directory rename can leave an app looking at an empty volume. Both versions still say `catalog:/var/lib/library`. Here’s what Docker Compose resolved in the [example](examples/).
+Compare two rendered Docker Compose files for changes to volumes, mount permissions, ports and service settings.
+
+[简体中文](README.zh-CN.md) · [Example files](examples/) · [Markdown report](examples/report.md)
+
+```sh
+compose-delta-guard before.json after.json --show-storage
+```
 
 ```diff
   mount.replaced
     at "/var/lib/library"
 -   volume [1]  "archive_catalog"
 +   volume [2]  "archive-next_catalog"
-    Direct mounts of the old source after this change: 0
+    Remaining direct mounts of old source: 0
 ```
 
-That’s a different volume on the same path. The old data may still be there. Check the project name and the backup before starting the new stack.
+Renaming the project from `archive` to `archive-next` changed the volume mounted at `/var/lib/library`. No service in the new configuration mounts the old volume directly. The diff cannot tell whether the volume still exists on the host.
 
-[简体中文](README.zh-CN.md) · [Redacted report](examples/report.md)
+## Install
 
-## Reproduce the diff
-
-Use Python 3.10+ and pipx. The demo reads the bundled snapshots without contacting Docker.
+Use Python 3.10+ and pipx. The demo reads the bundled files without running Docker.
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.1/compose_delta_guard-0.2.1-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.2.2/compose_delta_guard-0.2.2-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
-Look for port 8090 too. It switched from loopback to a wildcard binding. Actual reachability depends on the host and network.
-
-## Check a real upgrade
+## Compare two deployments
 
 Start in the old stack directory. Replace `/private` with a private folder outside the repository. **Rendered files can contain credentials.**
 
@@ -33,15 +35,15 @@ Start in the old stack directory. Replace `/private` with a private folder outsi
 docker compose config --format json --output /private/before.json
 ```
 
-In the new stack directory, pipe the proposed configuration straight into the comparison.
+From the new project directory, pipe the rendered configuration to the CLI.
 
 ```sh
 docker compose config --format json | compose-delta-guard /private/before.json - --show-storage
 ```
 
-Use the same flags you deploy with, including `-f`, `-p`, `--profile` and `--env-file`. Let any change to the [project name](https://docs.docker.com/compose/how-tos/project-name/) show up. You can pass two files or replace either one with `-` for standard input.
+Use the same flags you deploy with, including `-f`, `-p`, `--profile` and `--env-file`. The [project name](https://docs.docker.com/compose/how-tos/project-name/) affects default volume names. You can pass two files or replace either one with `-` for standard input.
 
-## What gets reported
+## Report fields
 
 | Area | Comparison |
 | --- | --- |
@@ -56,14 +58,14 @@ A line like `Mount access: read-only -> read-write` means the configured mount n
 - `mount.shadowed` warns when a new mount may hide files under a previous volume or bind mount. For example, adding a tmpfs at `/files/album` can hide the album on `/files`. Use `--show-storage` locally to inspect the two paths.
 - `service.volumes_from` flags changed [inherited mounts](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from). Check the source service or container and read/write permissions. The tool does not expand inherited mounts or count them as direct references.
 
-## Share or automate a review
+## Markdown and JSON
 
 ```sh
 compose-delta-guard --demo -f markdown > report.md
 compose-delta-guard --demo -f json --fail-on attention
 ```
 
-The second example exits with **1** by design. JSON contains `status` (`unchanged`, `changed` or `attention`), an `attention` count, `storage_details` and `findings`. Each finding includes `service` (null for project changes), `code`, `level` and `message`.
+The JSON example exits with 1 because the diff contains findings marked `CHECK`. JSON contains `status` (`unchanged`, `changed` or `attention`), an `attention` count, `storage_details` and `findings`. Each finding includes `service` (null for project changes), `code`, `level` and `message`.
 
 | Exit | Meaning |
 | --- | --- |
@@ -79,7 +81,7 @@ Reports retain service names, port numbers, protocol, binding scope and mount po
 - A missing reference does not prove deletion. Bind paths are compared as strings. Anonymous volumes have no stable source to track. Compose defaults, profiles and version differences can affect the result.
 - No containers, file contents, symlinks, registry digests behind unchanged tags or backups are inspected. The CLI never deploys, migrates or modifies a stack.
 
-To run the tests and build a wheel in a virtual environment:
+In a virtual environment, run the tests and build the wheel.
 
 ```sh
 python -m pip install -e . build
@@ -87,4 +89,4 @@ python -m unittest discover -s tests -v
 python -m build
 ```
 
-For a missed change or false alert, please [open an issue](https://github.com/feiguang50-hub/compose-delta-guard/issues) with a minimal **synthetic** pair of snapshots and the expected finding. Keep real snapshots private.
+For [bug reports](https://github.com/feiguang50-hub/compose-delta-guard/issues), include two minimal snapshots with dummy values and the expected diff.

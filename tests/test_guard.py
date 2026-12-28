@@ -86,6 +86,7 @@ class Snapshots(unittest.TestCase):
         self.assertIn('-   volume [1]  "archive_catalog"', output)
         self.assertIn('+   volume [2]  "archive-next_catalog"', output)
         self.assertIn("loopback -> wildcard", output)
+        self.assertIn("Remaining direct mounts of old source: 0", output)
         self.assertNotIn("demo-only", output)
         report = json.loads(cli("--demo", "--show-storage", "-f", "json")[1])
         delta = next(row["storage"] for row in report["findings"] if "storage" in row)
@@ -352,7 +353,7 @@ class Identity(unittest.TestCase):
     def test_no_remaining_references(self):
         self.web["volumes"] = []
         self.assertEqual(self.codes(), ["mount.removed"])
-        self.assertIn("No new service", str(compare(self.a, self.b)))
+        self.assertIn("No direct mounts of the old source remain", str(compare(self.a, self.b)))
 
     def test_mount_change_reports_access_and_other_settings(self):
         self.web["volumes"][0]["read_only"] = "true"
@@ -362,6 +363,21 @@ class Identity(unittest.TestCase):
         self.assertIn("read-write -> read-only", result)
         self.assertIn("driver settings", result)
         self.assertNotIn(SECRET, result)
+
+    def test_distinguish_driver_options_from_mount_options(self):
+        self.web["volumes"][0]["volume"] = {"nocopy": "true"}
+        first = compare(self.a, self.b)[0]["message"]
+        self.assertIn("Mount options changed", first)
+        self.assertNotIn("driver", first)
+        self.b["volumes"]["db"]["labels"] = {"owner": SECRET}
+        self.b["volumes"]["db"]["driver"] = SECRET
+        for private in (False, True):
+            changes = compare(self.a, self.b, private)
+            msg = next(row["message"] for row in changes if row["code"] == "mount.settings")
+            self.assertIn("Mount options changed", msg)
+            self.assertIn("Volume definition changed", msg)
+            self.assertIn("driver settings", msg)
+            self.assertNotIn(SECRET, str(changes))
 
     def test_bind_root_changed(self):
         for doc, root in [(self.a, "/photos"), (self.b, "/moved")]:

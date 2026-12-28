@@ -42,16 +42,22 @@ def storage(doc, mount):
     return kind, source
 
 
-def mount_settings(doc, mount):
+def mount_settings(mount):
     result = {k: v for k, v in mount.items() if k not in {"source", "type", "target"}}
     result.setdefault("read_only", "false")
     kind = mount["type"]
     if result.get(kind) == {}:
         del result[kind]
-    if mount["type"] == "volume" and "source" in mount:
-        definition = doc["volumes"][mount["source"]]
-        result["definition"] = {k: v for k, v in definition.items() if k != "name"}
     return result
+
+
+def volume_settings(doc, mount):
+    if mount["type"] != "volume" or not mount.get("source"):
+        return {}, {}
+    definition = doc["volumes"][mount["source"]]
+    driver = {k: v for k, v in definition.items() if k in {"driver", "driver_opts"}}
+    other = {k: v for k, v in definition.items() if k not in {"name", "driver", "driver_opts"}}
+    return driver, other
 
 
 def mounts(doc):
@@ -109,12 +115,11 @@ def changes_to_storage(old, new, details, add):
                 add(
                     service,
                     "mount.shadowed",
-                    f"New mount {label} may hide files under old {orig}. "
-                    "Check the nested path before deploying.",
+                    f"New mount {label} may hide files under {orig}.",
                     True,
                 )
             else:
-                add(service, "mount.added", f"New mount {label}. Check its initial contents.")
+                add(service, "mount.added", f"Added {label}.")
             continue
 
         i, previous = a[key]
@@ -124,15 +129,19 @@ def changes_to_storage(old, new, details, add):
             j, current = b[key]
             access = access_change(previous, current)
             if identity == storage(new, current):
-                before, after = mount_settings(old, previous), mount_settings(new, current)
+                before, after = mount_settings(previous), mount_settings(current)
                 changes = []
                 if access:
                     changes.append(f"Mount access: {access}.")
                     del before["read_only"], after["read_only"]
                 if before != after:
-                    changes.append(
-                        "Options or volume definition changed. Check driver settings."
-                    )
+                    changes.append("Mount options changed.")
+                old_driver, old_volume = volume_settings(old, previous)
+                new_driver, new_volume = volume_settings(new, current)
+                if old_driver != new_driver:
+                    changes.append("Volume driver settings changed.")
+                if old_volume != new_volume:
+                    changes.append("Volume definition changed.")
                 if changes:
                     add(
                         service,
@@ -142,12 +151,12 @@ def changes_to_storage(old, new, details, add):
                     )
                 continue
             code = "mount.replaced"
-            message = f"Same target, different source. {orig} -> {describe(j, current, new, details)}."
+            message = f"{orig} -> {describe(j, current, new, details)} at the same target."
             if access:
                 message = f"Mount access: {access}. " + message
         else:
             code = "mount.removed"
-            message = f"Old mount {orig} no longer attached at that service and target."
+            message = f"Removed {orig} from this target."
         kind, source = identity
         persistent = kind in {"volume", "bind"}
         if persistent and source:
@@ -156,7 +165,7 @@ def changes_to_storage(old, new, details, add):
                 noun = "mount" if count == 1 else "mounts"
                 message += f" Old source still referenced by {count} direct {noun}."
             else:
-                message += " No new service mounts the old source directly."
+                message += " No direct mounts of the old source remain."
         item = add(service, code, message, persistent)
         if details and code == "mount.replaced":
             # Explicit opt-in only. Keep the structured diff out of shared reports.
@@ -193,7 +202,7 @@ def changes_to_ports(service, left, right, add):
         if added and len(was) == 1 and was[0] != scope:
             message = f"Host {published} -> {target}/{protocol}, {was[0]} -> {scope}."
             if was[0] == "loopback" and scope == "wildcard":
-                message += " This port may now be reachable beyond localhost."
+                message += " May be reachable beyond localhost."
         add(service, code, message, added and scope != "loopback")
 
     def options(port):
@@ -259,7 +268,12 @@ def compare(old, new, details=False):
         return findings[-1]
 
     if old.get("name") != new.get("name"):
-        add(None, "project.name", "Project renamed. Check the prefix on named volumes.", True)
+        add(
+            None,
+            "project.name",
+            "Project name changed. Default volume prefixes may change.",
+            True,
+        )
     changes_to_storage(old, new, details, add)
     a, b = old["services"], new["services"]
     for service in sorted(a.keys() | b.keys()):
@@ -289,6 +303,12 @@ def compare(old, new, details=False):
     for key in sorted((old.keys() | new.keys()) - {"name", "services"}):
         if old.get(key) != new.get(key):
             label = key if key in {"volumes", "networks", "configs", "secrets"} else "other"
-            add(None, "project." + label, f"Project definitions changed ({label}).")
+            add(
+                None,
+                "project." + label,
+                f"Top-level {label} changed."
+                if label != "other"
+                else "Other project settings changed.",
+            )
     findings.sort(key=lambda f: (f["level"], f["service"] or "", f["code"]))
     return findings

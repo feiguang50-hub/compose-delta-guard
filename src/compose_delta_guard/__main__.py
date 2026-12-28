@@ -24,7 +24,7 @@ def _storage_lines(change):
         lines.append(f"    Mount access: {change['access']}")
     count = change["remaining_mounts"]
     if count is not None:
-        lines.append(f"    Direct mounts of the old source after this change: {count}")
+        lines.append(f"    Remaining direct mounts of old source: {count}")
     return lines
 
 
@@ -45,7 +45,7 @@ def _markdown(findings, summary):
 def _terminal(findings, summary, details):
     lines = [summary]
     if details:
-        lines.append("Private output includes storage names and paths.")
+        lines.append("Storage names and paths are visible (--show-storage).")
     for level, label in (("attention", "CHECK"), ("change", "INFO")):
         rows = [item for item in findings if item["level"] == level]
         # The comparison already sorts each level by service. Show project
@@ -88,26 +88,31 @@ def render(findings, fmt, details):
     else:
         lines = _terminal(findings, summary, details)
     if any(item["code"].startswith("mount.") for item in findings):
-        lines.extend(["", "Mount numbers start at 1 in each service's volumes list."])
+        lines.extend(
+            [
+                "",
+                "Mount numbers refer to positions in each service's volumes list, starting at 1.",
+            ]
+        )
         if not details and fmt == "text":
-            lines.append("Run with --show-storage locally to see volume names and paths.")
+            lines.append("Use --show-storage to include volume names and paths.")
     return "\n".join(lines)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="compose-delta-guard",
-        description="Compare rendered Docker Compose snapshots offline. No daemon needed.",
+        description="Compare two files produced by docker compose config.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""Try it without Docker or any files:
+        epilog="""Bundled example
   compose-delta-guard --demo
 
-In a private directory, save each snapshot with the matching Compose settings:
+Compare the deployed and proposed configurations
   docker compose -f OLD.yaml config --format json --output before.json
   docker compose -f NEW.yaml config --format json --output after.json
   compose-delta-guard before.json after.json --fail-on attention
 
-Keep snapshots private. They can contain passwords and tokens.
+Snapshots can contain passwords and tokens. Keep them private.
 Exit codes: 0 completed, 1 selected threshold met, 2 invalid input or usage.""",
     )
     parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
@@ -144,7 +149,7 @@ Exit codes: 0 completed, 1 selected threshold met, 2 invalid input or usage.""",
             examples = examples.parents[2] / "examples"
         args.before, args.after = examples / "before.yaml", examples / "after.json"
     elif not args.before or not args.after:
-        parser.error("Supply both snapshots, or try --demo to see an example.")
+        parser.error("Provide both snapshots or use --demo.")
     elif args.before == args.after == "-":
         parser.error("Only one snapshot can come from stdin.")
     if args.show_storage and args.format == "markdown":
