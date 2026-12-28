@@ -23,7 +23,7 @@ Renaming the project from `archive` to `archive-next` changed the volume mounted
 Use Python 3.10+ and pipx. The demo reads the bundled files without running Docker.
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.3.0/compose_delta_guard-0.3.0-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.3.1/compose_delta_guard-0.3.1-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
@@ -56,7 +56,7 @@ Use the same flags you deploy with, including `-f`, `-p`, `--profile` and `--env
 A line like `Mount access: read-only -> read-write` means the configured mount no longer requests read-only access. Look for it even when the source changed too. Host permissions still apply.
 
 - `mount.moved` pairs a named volume or bind source with its new path within the same service. Each source must appear once on each side. A move from `/data` to `/data/archive` and a change from read-only to writable appear together. Ambiguous matches stay separate.
-- `port.binding` reports one host address change when the service, published port, target and protocol match. Only a unique pair is combined. Two different loopback addresses are reported as a change even though both addresses stay hidden.
+- `port.binding` reports one host address change when the service, published port, target and protocol match. Only a unique pair is combined. Two different loopback addresses are reported as a change even though both addresses stay hidden. For services with multiple bindings, `before #2` refers to the second entry in the old rendered `ports` list. JSON reports include one-based `port_positions` on each port finding.
 - `mount.shadowed` warns when a new mount may hide files under a previous volume or bind mount. For example, adding a tmpfs at `/files/album` can hide the album on `/files`. Use `--show-storage` locally to inspect the two paths.
 - `service.volumes_from` flags changed [inherited mounts](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from). Check the source service or container and read/write permissions. The tool does not expand inherited mounts or count them as direct references.
 

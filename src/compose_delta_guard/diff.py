@@ -239,6 +239,21 @@ def bindings(service):
 
 def changes_to_ports(service, left, right, add):
     a, b = bindings(left), bindings(right)
+    old_positions = {key: i for i, key in enumerate(a, 1)}
+    new_positions = {key: i for i, key in enumerate(b, 1)}
+
+    def report(code, message, warn, before=None, after=None):
+        # Addresses stay private. Positions still distinguish multiple bindings
+        # with the same scope and port numbers, even when pairing is ambiguous.
+        positions = {}
+        if before is not None:
+            positions["before"] = old_positions[before]
+        if after is not None:
+            positions["after"] = new_positions[after]
+        if len(a) > 1 or len(b) > 1:
+            label = " -> ".join(f"{side} #{i}" for side, i in positions.items())
+            message = f"{label}  {message}"
+        add(service, code, message, warn)["port_positions"] = positions
 
     def by_socket(entries):
         groups = defaultdict(list)
@@ -271,18 +286,22 @@ def changes_to_ports(service, left, right, add):
         metadata = options(a[before]) != options(b[after])
         if metadata:
             message += " Port metadata or publishing mode changed."
-        add(service, "port.binding", message, scope != "loopback" or metadata)
+        report("port.binding", message, scope != "loopback" or metadata, before, after)
 
-    for key in sorted(removed | added):
+    for key in sorted(removed, key=old_positions.get) + sorted(added, key=new_positions.get):
         target, protocol, published, scope, _ = key
         new = key in added
         code = "port.added" if new else "port.removed"
         action = "Added" if new else "Removed"
         message = f"{action} {scope} binding, host {published} -> {target}/{protocol}."
-        add(service, code, message, new and scope != "loopback")
+        if new:
+            report(code, message, scope != "loopback", after=key)
+        else:
+            report(code, message, False, before=key)
 
-    if any(options(a[k]) != options(b[k]) for k in a.keys() & b.keys()):
-        add(service, "port.settings", "Port metadata or publishing mode changed.", True)
+    for key in sorted(a.keys() & b.keys(), key=new_positions.get):
+        if options(a[key]) != options(b[key]):
+            report("port.settings", "Port metadata or publishing mode changed.", True, key, key)
 
 
 def setting(service, key):

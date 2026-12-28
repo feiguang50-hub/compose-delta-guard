@@ -23,7 +23,7 @@ compose-delta-guard before.json after.json --show-storage
 需要 Python 3.10 或更高版本和 pipx。`--demo` 读取内置示例，无需启动 Docker。
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.3.0/compose_delta_guard-0.3.0-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.3.1/compose_delta_guard-0.3.1-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
@@ -54,7 +54,7 @@ docker compose config --format json | compose-delta-guard /private/before.json -
 `CHECK` 表示建议优先核对，包括项目改名、移除服务、替换或移除卷与绑定挂载、挂载选项变化、新增非回环监听、端口设置变化以及权限变更。对新增服务也检查端口和 `privileged`、`user`、`network_mode`、`cap_add` 等设置。其他差异显示为 `INFO`。
 
 - `mount.moved` 表示同一服务把同一个具名卷或绑定目录挂到了新位置。如果从 `/data` 改到 `/data/archive` 的同时放开只读限制，两项变化会一起列出。只有来源在新旧两边都各出现一次才会配对。
-- `port.binding` 表示主机绑定地址改变，服务、主机端口、容器端口和协议保持不变。只有一对地址能对应时才合并。即使两个地址都是回环地址，也会提示变更。
+- `port.binding` 表示主机绑定地址改变，服务、主机端口、容器端口和协议保持不变。只有一对地址能对应时才合并。即使两个地址都是回环地址，也会提示变更。同一服务有多条绑定时，`before #2` 表示旧配置渲染后 `ports` 列表中的第 2 项，`after #1` 表示新列表中的第 1 项。JSON 的 `port_positions` 也从 1 开始计数。
 - `mount.shadowed` 表示新挂载可能遮住旧卷或绑定目录里的文件。例如，在原有 `/files` 下新增一个 `/files/album` 临时盘后，原有照片可能不可见。可以在本机用 `--show-storage` 查看两处路径。
 - `service.volumes_from` 表示[继承挂载](https://docs.docker.com/reference/compose-file/container-spec/#volumes_from)有变化，请检查来源服务或容器以及读写权限。工具不会展开继承挂载，统计来源引用次数时只计算直接挂载。
 

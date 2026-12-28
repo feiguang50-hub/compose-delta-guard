@@ -10,7 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
 
-from compose_delta_guard.__main__ import main
+from compose_delta_guard.__main__ import main, render
 from compose_delta_guard.diff import compare
 from compose_delta_guard.model import validate
 
@@ -510,6 +510,41 @@ class Identity(unittest.TestCase):
         self.assertEqual(changed["level"], "attention")
         left["ports"].append({"target": "8080", "host_ip": "127.0.0.3"})
         self.assertEqual(self.codes(), ["port.added", "port.removed", "port.removed"])
+
+    def test_ambiguous_port_bindings_retain_one_based_positions_in_every_format(self):
+        def binding(address):
+            return {"target": "443", "published": "8443", "host_ip": address}
+
+        self.a["services"]["web"]["ports"] = [binding("127.0.0.2"), binding("127.0.0.1")]
+        self.web["ports"] = [binding("127.0.0.3"), binding("127.0.0.4")]
+        self.assertEqual(
+            self.codes(), ["port.added", "port.added", "port.removed", "port.removed"]
+        )
+        findings = compare(self.a, self.b)
+        self.assertEqual(
+            [f["port_positions"] for f in findings],
+            [{"after": 1}, {"after": 2}, {"before": 1}, {"before": 2}],
+        )
+        for fmt in ("json", "text", "markdown"):
+            report = render(findings, fmt, False)
+            for side in ("before", "after"):
+                for index in (1, 2):
+                    self.assertIn(f"{side} #{index}", report)
+            self.assertNotIn("127.0.0.", report)
+
+    def test_port_metadata_keeps_its_position_after_reordering(self):
+        left = self.a["services"]["web"]
+        left["ports"] = [{"target": "80"}, {"target": "444"}]
+        self.web["ports"] = [{"target": "444", "mode": "host"}, {"target": "80"}]
+        (row,) = compare(self.a, self.b)
+        self.assertEqual(row["code"], "port.settings")
+        self.assertEqual(row["port_positions"], {"before": 2, "after": 1})
+        self.assertIn("before #2 -> after #1", row["message"])
+        self.web["ports"][0]["host_ip"] = "192.0.2.33"
+        (row,) = compare(self.a, self.b)
+        self.assertEqual(row["code"], "port.binding")
+        self.assertEqual(row["port_positions"], {"before": 2, "after": 1})
+        self.assertNotIn("192.0.2.33", str(row))
 
     def test_ipv6_loopback_to_wildcard(self):
         self.a["services"]["web"]["ports"] = [
