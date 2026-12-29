@@ -25,6 +25,23 @@ jobs:
           docker compose -f examples/after.json config -o after.yaml
           compose-delta-guard before.json after.yaml -f json > report.json
           python -c 'import json; r = json.load(open("report.json")); assert {"mount.replaced", "project.name", "port.binding"} <= {i["code"] for i in r["findings"] if i["level"] == "attention"}'
+          compose-delta-guard --render examples/before.yaml examples/after.json -f json > render_report.json
+          python -c 'import json; r = json.load(open("render_report.json")); assert {"mount.replaced", "project.name", "port.binding"} <= {i["code"] for i in r["findings"] if i["level"] == "attention"}'
+          repo=$(mktemp -d)
+          cp examples/before.yaml "$repo/compose.yaml"
+          git -C "$repo" init -b main
+          git -C "$repo" config user.name "CI"
+          git -C "$repo" config user.email "ci@example.com"
+          git -C "$repo" add compose.yaml
+          git -C "$repo" commit -m "before"
+          cp examples/after.json "$repo/compose.yaml"
+          (cd "$repo" && ! compose-delta-guard --git HEAD -f json --fail-on attention > "$GITHUB_WORKSPACE/git_wt.json")
+          python -c 'import json; r = json.load(open("git_wt.json")); assert {"mount.replaced", "project.name", "port.binding"} <= {i["code"] for i in r["findings"] if i["level"] == "attention"}'
+          git -C "$repo" add compose.yaml
+          git -C "$repo" commit -m "after"
+          (cd "$repo" && compose-delta-guard --git HEAD~1..HEAD -f json > "$GITHUB_WORKSPACE/git_range.json")
+          python -c 'import json; r = json.load(open("git_range.json")); assert {"mount.replaced", "project.name", "port.binding"} <= {i["code"] for i in r["findings"] if i["level"] == "attention"}'
+          rm -rf "$repo"
   package:
     runs-on: ubuntu-latest
     steps:

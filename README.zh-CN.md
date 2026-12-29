@@ -23,11 +23,28 @@ compose-delta-guard before.json after.json --show-storage
 需要 Python 3.10 或更高版本和 pipx。`--demo` 读取内置示例，无需启动 Docker。
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.3.1/compose_delta_guard-0.3.1-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.4.0/compose_delta_guard-0.4.0-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
-## 比较两次部署的配置
+## 直接用 `--git` 或 `--render` 对比
+
+如果本机装有 Docker Compose，可以直接对比，不必手动导出临时快照文件：
+
+```sh
+# 对比 Git 历史版本与当前工作区（保留默认项目名）
+compose-delta-guard --git HEAD --show-storage
+
+# 对比两个 Git 提交
+compose-delta-guard --git HEAD~1..HEAD --fail-on attention
+
+# 直接渲染并对比两份 Compose 文件或目录
+compose-delta-guard --render old/compose.yaml new/compose.yaml --show-storage
+```
+
+可配合 `--compose-file`、`-p` / `--project-name`、`--profile` 和 `--env-file` 传入实际部署参数。`--env-file` 会按当前工作目录解析，以便未纳入 Git 的本地 `.env` 文件同样作用于历史版本。`--git` 在临时目录中保留仓库与子目录末级名称，避免省略 `name:` 时误报项目改名。
+
+## 比较已渲染的快照（无需 Docker）
 
 在旧项目目录里运行以下命令。把 `/private` 换成仓库外的私有目录，**渲染结果可能包含密码和令牌**。
 

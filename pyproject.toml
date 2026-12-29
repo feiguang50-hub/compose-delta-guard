@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "compose-delta-guard"
-version = "0.3.1"
+version = "0.4.0"
 description = "Compare volumes, ports and service settings in rendered Docker Compose files."
 readme = "README.md"
 requires-python = ">=3.10"

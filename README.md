@@ -23,11 +23,28 @@ Renaming the project from `archive` to `archive-next` changed the volume mounted
 Use Python 3.10+ and pipx. The demo reads the bundled files without running Docker.
 
 ```sh
-pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.3.1/compose_delta_guard-0.3.1-py3-none-any.whl
+pipx install https://github.com/feiguang50-hub/compose-delta-guard/releases/download/v0.4.0/compose_delta_guard-0.4.0-py3-none-any.whl
 compose-delta-guard --demo --show-storage
 ```
 
-## Compare two deployments
+## Compare directly with `--git` or `--render`
+
+If Docker Compose is installed locally, you can skip exporting temporary snapshot files.
+
+```sh
+# Compare a Git revision against the working tree (keeps default project name)
+compose-delta-guard --git HEAD --show-storage
+
+# Compare two Git revisions in CI or after committing
+compose-delta-guard --git HEAD~1..HEAD --fail-on attention
+
+# Render two Compose files or directories directly
+compose-delta-guard --render old/compose.yaml new/compose.yaml --show-storage
+```
+
+Forward the same deployment flags with `--compose-file`, `-p` / `--project-name`, `--profile`, and `--env-file`. `--env-file` paths resolve against your current working directory so untracked local `.env` files apply consistently to both archived Git revisions. `--git` extracts revisions into temporary folders sharing your directory basename so Compose derives the same default project name when `name:` is omitted.
+
+## Compare pre-rendered snapshots (no Docker required)
 
 Start in the old stack directory. Replace `/private` with a private folder outside the repository. **Rendered files can contain credentials.**
 
